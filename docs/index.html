@@ -485,6 +485,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     <details class="picker-secondary-details">
       <summary>➕ Add more pick slips</summary>
       <div style="padding:8px 0;">
+        <p>Each added pick slip gets its own worksheet in the generated report.</p>
         <label for="addPickSlipsInput">Choose one or more additional .xls / .xlsx pick slips</label>
         <input id="addPickSlipsInput" type="file" accept=".xlsx,.xls" multiple style="display:block;max-width:100%;margin:6px 0;">
         <button type="button" class="secondary" onclick="appendSelectedPickSlips()" style="width:100%;">Add to picking queue</button>
@@ -605,6 +606,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           <button id="savePkgBtn" class="save-pkg-btn" onclick="saveCurrentItemPackaging()" disabled>💾 Save Packaging Data</button>
         </div>
       </div>
+      <label><input type="checkbox" id="skipCatches"> Catches unavailable · use packs instead</label>
       <label>Adjust quantity by package count</label>
       <div class="inline-config package-qty-adjust">
         <div class="inline-col"><label for="qtyCartons">Cartons</label><input type="number" id="qtyCartons" min="0" step="1" value="0" disabled></div>
@@ -623,6 +625,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     </details>
 
 
+    <label for="readAloudSpeed">Read-aloud speed</label>
+    <select id="readAloudSpeed">
+      <option value="0.65">Very slow</option><option value="0.8">Slow</option>
+      <option value="1" selected>Normal</option><option value="1.2">Fast</option><option value="1.4">Very fast</option>
+    </select>
     <div class="picker-main-actions">
       <button id="confirmItemBtn" class="confirm-item-btn" onclick="confirmFullPicked()" disabled>📦 Confirm Picked</button>
     </div>
@@ -714,6 +721,16 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     <button class="reset-btn" onclick="clearSessionAndReset()">🗑️ Clear Session & Start Fresh</button>
   </div>
 
+  <div id="pendingReportModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="pendingReportTitle">
+    <div class="modal-content" style="max-width:480px;">
+      <h3 id="pendingReportTitle">Unfinished items</h3>
+      <p id="pendingReportCount"></p>
+      <ul id="pendingReportList" style="max-height:40vh;overflow:auto;"></ul>
+      <button type="button" onclick="reviewPendingReportItem()">Go to first unfinished item</button>
+      <button type="button" class="secondary" onclick="showFinalReportSorting()">Continue to report</button>
+      <button type="button" class="secondary" onclick="closePendingReportModal()">Cancel</button>
+    </div>
+  </div>
   <!-- Final Report Sort Selection -->
   <div id="finalReportSortModal" class="modal">
     <div class="modal-content" style="max-width: 430px;">
@@ -1026,7 +1043,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       if (!isSpeechOutputEnabled() || !('speechSynthesis' in window)) return;
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(`Item number ending ${digits.split('').join(' ')}`);
-      utterance.rate = 0.85;
+      utterance.rate = speechRate(0.85);
       window.speechSynthesis.speak(utterance);
     }
 
@@ -2968,7 +2985,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       reader.onload = async function(e) {
         try {
         const data = new Uint8Array(e.target.result);
-        const workbook = XLSX.read(data, { type: 'array', cellDates: false, cellStyles: true, cellNF: true });
+        const workbook = XLSX.read(data, { type: 'array', cellDates: false, cellStyles: true, cellNF: true, raw: true });
         const sheet = workbook.Sheets[workbook.SheetNames[0]];
         pickSlipDate = getPickSlipDateFromSheet(sheet);
 
@@ -3001,7 +3018,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         originalColWidths = sheet['!cols'] || [];
         originalMerges = sheet['!merges'] || [];
 
-        const rawData = XLSX.utils.sheet_to_json(sheet, { header: 1 });
+        const rawData = XLSX.utils.sheet_to_json(sheet, { header: 1, blankrows: true });
+        const sourceRange = XLSX.utils.decode_range(sheet['!ref'] || 'A1');
 
         rawHeaderMatrix = [];
         for (let r = 0; r < Math.min(5, rawData.length); r++) {
@@ -3129,7 +3147,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           // value as 1234 even though Excel displays 001234, so reconstruct
           // the zero-padded value from the source cell's number format.
           const lotCellAddress = lotIdx !== -1
-            ? XLSX.utils.encode_cell({ r: i, c: lotIdx })
+            ? XLSX.utils.encode_cell({ r: sourceRange.s.r + i, c: sourceRange.s.c + lotIdx })
             : null;
           const lotCell = lotCellAddress ? sheet[lotCellAddress] : null;
 
@@ -3165,6 +3183,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           const sourceHtmlLot = lineIdx !== -1
             ? sourceHtmlLotValues.get(sourceLotRowKey(row[lineIdx], itemCode))
             : undefined;
+          const parentLotCell = parentLotIdx < 0 ? null : sheet[XLSX.utils.encode_cell({
+            r: sourceRange.s.r + i, c: sourceRange.s.c + parentLotIdx
+          })];
           const lotValue = sourceHtmlLot !== undefined
             ? sourceHtmlLot
             : (lotIdx !== -1 ? getLotSerialText(lotCell, row[lotIdx]) : 'N/A');
@@ -3176,7 +3197,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             originalSortIndex: i - headerIdx,
             code: itemCode,
             name: descIdx !== -1 ? (row[descIdx] || 'N/A') : 'N/A',
-            parentLot: parentLotIdx !== -1 && row[parentLotIdx] != null ? String(row[parentLotIdx]).trim() : '',
+            parentLot: parentLotIdx !== -1 && row[parentLotIdx] != null ? getLotSerialText(parentLotCell, row[parentLotIdx]).trim() : '',
             location: shelfLocation,
             sourceLocation: fallbackLoc,
             locationMatched,
@@ -3302,6 +3323,17 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       renderSummaryTable();
     }
 
+    const readAloudSpeed = document.getElementById('readAloudSpeed');
+    try { readAloudSpeed.value = localStorage.getItem('hmcReadAloudSpeed') || '1'; } catch {}
+    if (!readAloudSpeed.value) readAloudSpeed.value = '1';
+    readAloudSpeed.addEventListener('change', () => {
+      try { localStorage.setItem('hmcReadAloudSpeed', readAloudSpeed.value); } catch {}
+    });
+
+    function speechRate(baseRate) {
+      return baseRate * Number(readAloudSpeed.value);
+    }
+
     function spellIdentifierForSpeech(value) {
       const digitWords = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
       return [...String(value ?? '').trim()].map(char => {
@@ -3317,32 +3349,45 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       }).filter(Boolean).join(', ');
     }
 
-    function describeLocationForSpeech(value) {
-      const raw = String(value ?? '').trim().toUpperCase();
-      if (!raw) return 'location not set';
-      const parts = raw.split('.').map(part => part.trim());
-      if (parts.length < 4) return spellIdentifierForSpeech(raw);
-
-      const area = parts[0].match(/^A(\d+)$/);
-      const areaText = area ? `Area ${Number(area[1])}` : spellIdentifierForSpeech(parts[0]);
-      const locationType = { CR: 'Cold Room', SH: 'Shelf', DR: 'Drawer' }[parts[1]] || spellIdentifierForSpeech(parts[1]);
-      const shelfRow = parts[2].match(/^([A-Z])([A-Z])$/);
-      const finalSegment = spellIdentifierForSpeech(parts[3]);
-      const details = shelfRow
-        ? `${locationType}. ${shelfRow[1]}. ${finalSegment}. ${shelfRow[2]}`
-        : `${locationType}. ${finalSegment}. ${spellIdentifierForSpeech(parts[2])}`;
-      const extra = parts.slice(4).map(spellIdentifierForSpeech).filter(Boolean);
-      return [areaText, details, ...extra].filter(Boolean).join('. ');
+    function describeLocationForSpeech(value, previous = '') {
+      const locations = String(value ?? '').trim().toUpperCase().split(/\s*[\n;,/]\s*/).filter(Boolean);
+      if (!locations.length) return 'location not set';
+      const types = { SH: 'Shelf', CR: 'Cold Room', DR: 'Drawer' };
+      const spellPart = part => types[part] || (/^A\d+$/.test(part)
+        ? 'Area ' + Number(part.slice(1)) : spellIdentifierForSpeech(part));
+      return locations.map(location => {
+        const parts = location.split(/[.\s-]+/).filter(Boolean);
+        const previousParts = previous.split(/[.\s-]+/).filter(Boolean);
+        previous = location;
+        const difference = parts.findIndex((part, index) => part !== previousParts[index]);
+        const skip = Math.max(0, difference);
+        if (parts.length !== 4 || skip >= 2) return parts.slice(skip).map(spellPart).join('. ');
+        const shelfRow = parts[2].match(/^([A-Z])([A-Z])$/);
+        const position = spellPart(parts[3]);
+        const details = shelfRow
+          ? [shelfRow[1], position, shelfRow[2]]
+          : [position, spellPart(parts[2])];
+        return [...parts.slice(skip, 2).map(spellPart), ...details].join('. ');
+      }).join('. Next location. ');
     }
 
-    function speakCurrentLocation() {
+    let lastSpokenLocation = '';
+    let lastSpokenItem = null;
+
+    function speakCurrentLocation(automatic = false) {
       const item = pickList[currentIndex];
       if (!isSpeechOutputEnabled() || !item || !('speechSynthesis' in window)) return;
       stopLotSpeech(false);
       window.speechSynthesis.cancel();
-      const text = `Location. ${describeLocationForSpeech(item.location || '')}`;
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 0.66;
+      const location = String(item.location || '').trim().toUpperCase();
+      const previous = automatic && lastSpokenItem && lastSpokenItem !== item && pickList.includes(lastSpokenItem)
+        ? lastSpokenLocation : '';
+      const utterance = new SpeechSynthesisUtterance('Location. ' + describeLocationForSpeech(location, previous));
+      utterance.rate = speechRate(0.66);
+      utterance.onend = () => {
+        lastSpokenLocation = location.split(/[\n;,/]/).pop().trim();
+        lastSpokenItem = item;
+      };
       window.speechSynthesis.speak(utterance);
     }
 
@@ -3408,7 +3453,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       const cartonSize = parseInt(document.getElementById('cartonSizeInPacks').value, 10) || 0;
       const catchSize = parseInt(document.getElementById('catchSizeInPacks').value, 10) || 0;
       document.getElementById('qtyCartons').disabled = !confirmed || packSize <= 0 || cartonSize <= 0;
-      document.getElementById('qtyCatches').disabled = !confirmed || packSize <= 0 || catchSize <= 0;
+      const skipCatches = document.getElementById('skipCatches');
+      skipCatches.disabled = !confirmed || packSize <= 0 || catchSize <= 0;
+      document.getElementById('qtyCatches').disabled = skipCatches.disabled || skipCatches.checked;
       document.getElementById('qtyPacks').disabled = !confirmed || packSize <= 0;
       document.getElementById('qtyLooseUnits').disabled = !confirmed;
     }
@@ -3531,7 +3578,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       const button = document.getElementById('speakLotBtn');
       if (button) button.textContent = '⏹ Stop reading';
       const utterance = new SpeechSynthesisUtterance(`Lot number: ${spelledLot}`);
-      utterance.rate = 0.66;
+      utterance.rate = speechRate(0.66);
       const finishReading = () => {
         if (runId !== lotSpeechRunId) return;
         lotSpeechActive = false;
@@ -3648,7 +3695,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       if (voiceRestartTimer) clearTimeout(voiceRestartTimer);
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(message);
-      utterance.rate = 0.78;
+      utterance.rate = speechRate(0.78);
       const finish = () => {
         voiceSpeaking = false;
         if (afterSpeaking) afterSpeaking();
@@ -3966,14 +4013,15 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     function calculateLogicalBreakdown(requestedQty) {
       const packSize = parseInt(document.getElementById('packSize').value) || 0;
       const cartonSizeInPacks = parseInt(document.getElementById('cartonSizeInPacks').value) || 0;
-      const catchSizeInPacks = parseInt(document.getElementById('catchSizeInPacks').value) || 0;
-      const stripSize = parseInt(document.getElementById('stripSize').value) || 1;
+      const catchSizeInPacks = document.getElementById('skipCatches').checked
+        ? 0 : parseInt(document.getElementById('catchSizeInPacks').value, 10) || 0;
+      const stripSize = Math.max(0, parseInt(document.getElementById('stripSize').value, 10) || 0);
 
       if (packSize <= 0) {
         document.getElementById('resCartons').innerText = 0;
         document.getElementById('resCatches').innerText = 0;
         document.getElementById('resPacks').innerText = 0;
-        document.getElementById('resStrips').innerText = 0;
+        document.getElementById('resStrips').innerText = stripSize ? Math.floor(requestedQty / stripSize) : 0;
         ['qtyCartons', 'qtyCatches', 'qtyPacks'].forEach(id => document.getElementById(id).value = 0);
         document.getElementById('qtyLooseUnits').value = Math.max(0, Number(requestedQty) || 0);
         return;
@@ -3996,7 +4044,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         remainingPacks = remainingPacks % catchSizeInPacks;
       }
 
-      const strips = Math.floor(remainingUnitsAfterPacks / stripSize);
+      const strips = stripSize ? Math.floor(remainingUnitsAfterPacks / stripSize) : 0;
 
       document.getElementById('qtyCartons').value = cartons;
       document.getElementById('qtyCatches').value = catches;
@@ -4016,17 +4064,18 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       const cartonPacks = Math.max(0, parseInt(document.getElementById('cartonSizeInPacks').value, 10) || 0);
       const catchPacks = Math.max(0, parseInt(document.getElementById('catchSizeInPacks').value, 10) || 0);
       const cartons = Math.max(0, parseInt(document.getElementById('qtyCartons').value, 10) || 0);
-      const catches = Math.max(0, parseInt(document.getElementById('qtyCatches').value, 10) || 0);
+      const catches = document.getElementById('skipCatches').checked
+        ? 0 : Math.max(0, parseInt(document.getElementById('qtyCatches').value, 10) || 0);
       const packs = Math.max(0, parseInt(document.getElementById('qtyPacks').value, 10) || 0);
       const looseUnits = Math.max(0, parseInt(document.getElementById('qtyLooseUnits').value, 10) || 0);
-      const stripSize = Math.max(1, parseInt(document.getElementById('stripSize').value, 10) || 1);
+      const stripSize = Math.max(0, parseInt(document.getElementById('stripSize').value, 10) || 0);
       const total = ((cartons * cartonPacks) + (catches * catchPacks) + packs) * packSize + looseUnits;
       item.finalPickedQty = total;
       document.getElementById('pickedQtyInput').value = total;
       document.getElementById('resCartons').innerText = cartons;
       document.getElementById('resCatches').innerText = catches;
       document.getElementById('resPacks').innerText = packs;
-      document.getElementById('resStrips').innerText = Math.floor(looseUnits / stripSize);
+      document.getElementById('resStrips').innerText = stripSize ? Math.floor(looseUnits / stripSize) : 0;
       saveSessionState();
       renderSummaryTable();
     }
@@ -4096,10 +4145,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         });
       }
 
+      document.getElementById('skipCatches').checked = !!item.skipCatches;
       updateLotUIState();
       updateStatusBadge();
       calculateLogicalBreakdown(item.finalPickedQty);
-      if (!item.locationConfirmed) speakCurrentLocation();
+      if (!item.locationConfirmed) speakCurrentLocation(true);
       else if (!item.lotConfirmed) speakLotSerial(item.lot);
       else stopLotSpeech();
 
@@ -4164,8 +4214,47 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       });
     });
 
+    document.getElementById('skipCatches').addEventListener('change', event => {
+      const item = pickList[currentIndex];
+      if (!item) return;
+      item.skipCatches = event.target.checked;
+      updatePackageQuantityControlStates();
+      calculateLogicalBreakdown(item.finalPickedQty);
+      saveSessionState();
+    });
+
     function openFinalReportSortModal() {
+      const pending = pickList.filter(item => !item.itemPicked);
+      if (!pending.length) return showFinalReportSorting();
+      document.getElementById('pendingReportCount').textContent = pending.length + ' unfinished pick line(s).';
+      const entries = pending.map(item => {
+        const entry = document.createElement('li');
+        entry.textContent = 'Line ' + item.line + ' · ' + item.code + ' · ' + item.name + ' · Lot ' + item.lot;
+        return entry;
+      });
+      document.getElementById('pendingReportList').replaceChildren(...entries);
+      document.getElementById('pendingReportModal').style.display = 'flex';
+      document.querySelector('#pendingReportModal button').focus();
+    }
+
+    function closePendingReportModal() {
+      document.getElementById('pendingReportModal').style.display = 'none';
+    }
+
+    function reviewPendingReportItem() {
+      closePendingReportModal();
+      const index = pickList.findIndex(item => !item.itemPicked);
+      if (index < 0) return;
+      currentIndex = index;
+      saveSessionState();
+      renderCurrentItem();
+      renderSummaryTable();
+    }
+
+    function showFinalReportSorting() {
+      closePendingReportModal();
       document.getElementById('finalReportSortModal').style.display = 'flex';
+      document.querySelector('#finalReportSortModal button').focus();
     }
 
     function closeFinalReportSortModal() {
@@ -4227,8 +4316,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         for (let reportIndex = 0; reportIndex < reports.length; reportIndex++) {
           const report = reports[reportIndex];
           const reportItems = report.id
-            ? pickList.filter(item => item.reportId === report.id)
-            : pickList;
+            ? savedState.pickList.filter(item => item.reportId === report.id || (!item.reportId && reportIndex === 0))
+            : savedState.pickList;
           if (!reportItems.length) continue;
 
           pickList = reportItems;
@@ -5106,11 +5195,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     function showLine(index){if(!session)return;current=index;const row=session.rows[current];$('lineCounter').textContent=`Line ${current+1} of ${session.rows.length} · source row ${row.sourceRow}`;$('itemCode').textContent=text(row.code);$('itemName').textContent=text(row.name);$('itemLocation').textContent=text(row.location);$('itemLot').textContent=text(row.lot);$('itemExpiry').textContent=text(row.expiry);$('itemQty').textContent=text(row.qty);$('itemPackaging').textContent=text(getDoubleCheckPackageInfo(row));$('lineComment').value=row.comment||'';$('dcLocationDetails').open=!row.locationConfirmed;$('dcLotDetails').classList.toggle('hidden',!row.locationConfirmed);$('dcLotDetails').open=!!row.locationConfirmed&&!row.lotConfirmed;$('dcQtyDetails').open=!!row.lotConfirmed;$('confirmLocationBtn').disabled=!!row.locationConfirmed;$('confirmLocationBtn').textContent=row.locationConfirmed?'✅ Location confirmed':'✓ Location confirmed';$('confirmLotStepBtn').disabled=!row.locationConfirmed||!!row.lotConfirmed;$('confirmLotStepBtn').textContent=row.lotConfirmed?'✅ Lot and expiry confirmed':'✓ Confirm lot and expiry';if(!row.locationConfirmed)speakDoubleCheckLocation(row);else if(!row.lotConfirmed)speakDoubleCheckLot(row);const statusBadge=$('reportStatusBadge');statusBadge.textContent=`Report status: ${row.reportStatus}${row.pending?' · this line is still pending':''}`;statusBadge.classList.toggle('hidden',!row.pending);$('dcPrevBtn').disabled=current===0;$('dcNextBtn').disabled=current>=session.rows.length-1;$('lineStatus').textContent=isComplete(row)?'CHECKED':'NOT CHECKED';$('matchAllBtn').textContent=row.matched?'✓ All details matched':'✓ Match all details';updateSummary();}
     function confirmDoubleCheckLocation(){if(!session)return;const row=session.rows[current];row.locationConfirmed=true;row.lotConfirmed=false;saveSession();showLine(current);}
     function confirmDoubleCheckLot(){if(!session)return;const row=session.rows[current];if(!row.locationConfirmed)return;row.lotConfirmed=true;saveSession();showLine(current);speakDoubleCheckLot(row);}
-    function speakDoubleCheckLocation(row=session?.rows?.[current]){if(!isSpeechOutputEnabled()||!row||!('speechSynthesis'in window))return;speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(`Location. ${describeLocationForSpeech(row.location||'')}`);u.rate=.66;speechSynthesis.speak(u);}
-    function speakDoubleCheckLot(row=session?.rows?.[current]){if(!isSpeechOutputEnabled()||!row||!('speechSynthesis'in window))return;speechSynthesis.cancel();const lot=String(row.lot||'not set');const u=new SpeechSynthesisUtterance(`Lot number. ${spellIdentifierForSpeech(lot)}`);u.rate=.66;speechSynthesis.speak(u);}
+    function speakDoubleCheckLocation(row=session?.rows?.[current]){if(!isSpeechOutputEnabled()||!row||!('speechSynthesis'in window))return;speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(`Location. ${describeLocationForSpeech(row.location||'')}`);u.rate = speechRate(.66);speechSynthesis.speak(u);}
+    function speakDoubleCheckLot(row=session?.rows?.[current]){if(!isSpeechOutputEnabled()||!row||!('speechSynthesis'in window))return;speechSynthesis.cancel();const lot=String(row.lot||'not set');const u=new SpeechSynthesisUtterance(`Lot number. ${spellIdentifierForSpeech(lot)}`);u.rate = speechRate(.66);speechSynthesis.speak(u);}
     function matchAllDetails(){if(!session)return;const row=session.rows[current];if(!row.locationConfirmed||!row.lotConfirmed){alert('Confirm the location first, then confirm the lot and expiry before matching all details.');return;}row.matched=true;saveSession();showLine(current);}
     function goNextIncomplete(){saveSession();for(let offset=1;offset<session.rows.length;offset++){const idx=(current+offset)%session.rows.length;if(!isComplete(session.rows[idx])){showLine(idx);return;}}if(isComplete(session.rows[current]))$('finishPanel').scrollIntoView({behavior:'smooth',block:'center'});else $('lineStatus').textContent='This is the only unchecked line';}
-    function speakCurrent(){if(!isSpeechOutputEnabled()||!session)return;const row=session.rows[current];if(!row.locationConfirmed){speakDoubleCheckLocation(row);return;}if(!row.lotConfirmed){speakDoubleCheckLot(row);return;}if(!('speechSynthesis'in window)){return;}speechSynthesis.cancel();const utterance=new SpeechSynthesisUtterance(`Item ${row.code}. ${row.name}. Location. ${describeLocationForSpeech(row.location||'')}. Lot number. ${spellIdentifierForSpeech(row.lot||'not set')}. Expiry ${row.expiry||'not set'}. Quantity ${row.qty||'not set'}.`);utterance.rate=.68;speechSynthesis.speak(utterance);}
+    function speakCurrent(){if(!isSpeechOutputEnabled()||!session)return;const row=session.rows[current];if(!row.locationConfirmed){speakDoubleCheckLocation(row);return;}if(!row.lotConfirmed){speakDoubleCheckLot(row);return;}if(!('speechSynthesis'in window)){return;}speechSynthesis.cancel();const utterance=new SpeechSynthesisUtterance(`Item ${row.code}. ${row.name}. Location. ${describeLocationForSpeech(row.location||'')}. Lot number. ${spellIdentifierForSpeech(row.lot||'not set')}. Expiry ${row.expiry||'not set'}. Quantity ${row.qty||'not set'}.`);utterance.rate = speechRate(.68);speechSynthesis.speak(utterance);}
     function newReport(){if(!confirm('Start a new double-check session? The current progress will be replaced on this device.'))return;localStorage.removeItem(STORE_KEY);localStorage.removeItem(SOURCE_REPORT_KEY);localStorage.removeItem(SOURCE_REPORT_SAVED_AT_KEY);sourceReportBase64='';session=null;current=0;$('checkerIdentitySetup').style.display='none';$('sessionPanel').classList.add('hidden');$('checkPanel').classList.add('hidden');$('finishPanel').classList.add('hidden');$('importPanel').classList.remove('hidden');$('reportFile').value='';$('importStatus').textContent='';}
     function xmlEscape(value){return String(value??'').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');}
     function xmlUnescape(value){return String(value??'').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&amp;/g,'&');}
