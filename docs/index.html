@@ -391,6 +391,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
   <div class="card" style="padding:10px 14px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
     <button type="button" id="refreshGoogleLocations" style="background:#12665b; color:white;">↻ Refresh Location Master</button>
+    <a id="openLocationMaster" target="_blank" rel="noopener noreferrer" style="padding:10px 12px;border:1px solid #12665b;border-radius:8px;color:#12665b;font-weight:700;">Open Location Master</a>
     <button type="button" class="clear-web-data-btn" onclick="clearAllHelperBrowserData()">Clear Saved Web Data</button>
     <small id="googleLocationStatus" role="status" aria-live="polite" style="font-size:0.8rem; flex:1; min-width:190px;">Checking saved location data…</small>
     <small style="color:#52645d; font-size:0.72rem; width:100%;">Uses the HMC Google Sheet anonymously; the last successful copy is saved on this device for offline use. It reads locations from the first tab and package details from a tab named “Location Package Master”. Excel import remains available.</small>
@@ -1451,7 +1452,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       moveOrderNum = saved.moveOrderNum || 'UNKNOWN_MO';
       customerName = saved.customerName || 'UNKNOWN_CUSTOMER';
       rawHeaderMatrix = saved.rawHeaderMatrix || [];
-      pickSlipDate = saved.pickSlipDate || getPickSlipDateFromValue(rawHeaderMatrix && rawHeaderMatrix[1] && rawHeaderMatrix[1][9]) || '';
+      pickSlipDate = savedPickSlipDate(saved);
       rawFooterRows = saved.rawFooterRows || [];
       irFooterRow = saved.irFooterRow || [];
       pickedByIdentity = saved.pickedByIdentity || null;
@@ -1514,7 +1515,17 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           const details = document.createElement('small');
           details.style.cssText = 'display:block;color:#64748b;';
           details.textContent = `${picked}/${total} picked · saved ${saved.savedAt ? new Date(saved.savedAt).toLocaleString() : 'time unknown'}`;
-          info.append(identifier, details);
+          const dates = savedPickSlipDates(saved);
+          info.append(identifier);
+          if (dates.length) {
+            const slipDates = document.createElement('small');
+            slipDates.style.cssText = 'display:block;color:#334155;';
+            slipDates.textContent = dates.length === 1
+              ? 'Pick slip date: ' + dates[0]
+              : dates.map((date, index) => date ? 'Slip ' + (index + 1) + ': ' + date : '').filter(Boolean).join(' · ');
+            info.append(slipDates);
+          }
+          info.append(details);
           const resume = document.createElement('button');
           resume.type = 'button';
           resume.className = 'header-btn';
@@ -1713,7 +1724,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
     function formatPickSlipDateValue(value, formattedValue = '') {
       const formatted = String(formattedValue == null ? '' : formattedValue).trim();
-      if (formatted) return formatted;
+      if (formatted && (typeof value !== 'number' || formatted !== String(value))) return formatted;
       if (value instanceof Date && !Number.isNaN(value.getTime())) {
         return String(value.getDate()).padStart(2, '0') + '/' + String(value.getMonth() + 1).padStart(2, '0') + '/' + value.getFullYear();
       }
@@ -1735,6 +1746,19 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       return formatPickSlipDateValue(value);
     }
 
+    function savedPickSlipDate(saved) {
+      return saved.pickSlipDate || getPickSlipDateFromValue(saved.rawHeaderMatrix?.[1]?.[9]);
+    }
+
+    function savedPickSlipDates(saved) {
+      const primaryDate = savedPickSlipDate(saved);
+      const reports = saved.reportMetadataList || [];
+      const dates = reports.length
+        ? reports.map((report, index) => savedPickSlipDate(report) || (index === 0 ? primaryDate : ''))
+        : [primaryDate];
+      return dates.some(Boolean) ? dates : [];
+    }
+
     function setPickSlipDateHeader(value) {
       const element = document.getElementById('headerPickSlipDate');
       if (!element) return;
@@ -1750,7 +1774,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         : null;
       const displayMoveOrder = currentReport?.moveOrderNum || moveOrderNum;
       const displayCustomer = currentReport?.customerName || customerName;
-      const displayDate = currentReport?.pickSlipDate || pickSlipDate;
+      const displayDate = currentReport ? savedPickSlipDate(currentReport) : pickSlipDate;
       document.getElementById('headerTitle').innerText = `MO: ${displayMoveOrder}`;
       document.getElementById('headerSubtitle').innerText = `Customer: ${displayCustomer}${reportMetadataList.length > 1 ? ` · Slip ${reportMetadataList.findIndex(report => report.id === currentItem?.reportId) + 1} of ${reportMetadataList.length}` : ''}`;
       setPickSlipDateHeader(displayDate);
@@ -2514,6 +2538,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       }
     }
 
+    document.getElementById('openLocationMaster').href = `https://docs.google.com/spreadsheets/d/${HMC_LOCATION_SHEET_ID}/edit#gid=0`;
     document.getElementById('refreshGoogleLocations').addEventListener('click', refreshGoogleLocationMaster);
 
     document.getElementById('itemSearchForm').addEventListener('submit', event => {
