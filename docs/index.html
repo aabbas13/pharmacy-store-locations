@@ -420,6 +420,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       <small style="display:block; margin:4px 0 8px; color:#64748b;">Sessions are saved on this device using the identifier in cell D2 and kept for up to 7 days after the last save.</small>
       <button type="button" class="header-btn" onclick="renderSavedSessionsList()" style="width:auto; margin-bottom:8px;">↻ Refresh saved sessions</button>
       <div id="savedSessionsList" role="list" aria-live="polite">Loading saved sessions…</div>
+      <label for="pickingProgressFile">Import a progress file from another device</label>
+      <input id="pickingProgressFile" type="file" accept=".json,application/json" onchange="importPickingProgress(this)">
+      <small id="progressImportStatus" role="status"></small>
     </div>
 
     <!-- Sorting Configuration -->
@@ -482,6 +485,15 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
   <section id="pickerToolsCard" class="card hidden" aria-label="Picking list tools">
     <button type="button" class="secondary" onclick="startNewSession()" style="width:100%;min-height:44px;margin-bottom:8px;font-weight:700;">＋ Start New Session</button>
+    <details class="picker-secondary-details">
+      <summary>Read-aloud settings</summary>
+    <label for="readAloudSpeed">Read-aloud speed</label>
+    <select id="readAloudSpeed">
+      <option value="0.65">Very slow</option><option value="0.8">Slow</option>
+      <option value="1" selected>Normal</option><option value="1.2">Fast</option><option value="1.4">Very fast</option>
+    </select>
+    </details>
+    <button type="button" class="secondary" onclick="downloadPickingProgress()" style="width:100%;margin:8px 0;">Download progress file</button>
     <details class="picker-secondary-details">
       <summary>➕ Add more pick slips</summary>
       <div style="padding:8px 0;">
@@ -625,11 +637,6 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     </details>
 
 
-    <label for="readAloudSpeed">Read-aloud speed</label>
-    <select id="readAloudSpeed">
-      <option value="0.65">Very slow</option><option value="0.8">Slow</option>
-      <option value="1" selected>Normal</option><option value="1.2">Fast</option><option value="1.4">Very fast</option>
-    </select>
     <div class="picker-main-actions">
       <button id="confirmItemBtn" class="confirm-item-btn" onclick="confirmFullPicked()" disabled>📦 Confirm Picked</button>
     </div>
@@ -1234,6 +1241,56 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       };
     }
 
+    function downloadPickingProgress() {
+      if (!pickList.length) return;
+      const progress = { format: 'hmc-picking-progress', session: snapshotCurrentSession() };
+      const blob = new Blob([JSON.stringify(progress)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'PickHelper-progress.json';
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(() => { link.remove(); URL.revokeObjectURL(url); }, 1000);
+    }
+
+    function parsePickingProgress(text) {
+      const progress = JSON.parse(text);
+      const saved = progress?.session;
+      if (progress?.format !== 'hmc-picking-progress' || saved?.schemaVersion !== 1 ||
+          typeof saved.sessionId !== 'string' || !Array.isArray(saved.pickList) || !saved.pickList.length ||
+          !saved.pickList.every(item => item && typeof item.code === 'string' &&
+            typeof item.name === 'string' && typeof item.lot === 'string' &&
+            Number.isFinite(item.requestedQty) && Number.isFinite(item.finalPickedQty)) ||
+          !Array.isArray(saved.reportMetadataList)) {
+        throw new Error('Choose a progress file downloaded from PickHelper.');
+      }
+      return { ...saved, savedAt: new Date().toISOString() };
+    }
+
+    async function importPickingProgress(input) {
+      const file = input.files[0];
+      if (!file) return;
+      const status = document.getElementById('progressImportStatus');
+      input.disabled = true;
+      try {
+        const saved = parsePickingProgress(await file.text());
+        if (pickList.length) throw new Error('Start a new session before importing progress.');
+        if (saved.sessionId && await loadPersistentSession(saved.sessionId) &&
+            !confirm('Replace the saved progress for this pick slip on this device?')) {
+          status.textContent = 'Import cancelled.';
+          return;
+        }
+        await restorePersistentSession(saved);
+        status.textContent = 'Progress imported.';
+      } catch (error) {
+        status.textContent = 'Could not import progress. ' + error.message;
+      } finally {
+        input.value = '';
+        input.disabled = false;
+      }
+    }
+
     async function persistCurrentSession() {
       if (!sessionId || !Array.isArray(pickList) || !pickList.length) return;
       const db = await openHmcSessionDb();
@@ -1394,7 +1451,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       moveOrderNum = saved.moveOrderNum || 'UNKNOWN_MO';
       customerName = saved.customerName || 'UNKNOWN_CUSTOMER';
       rawHeaderMatrix = saved.rawHeaderMatrix || [];
-      pickSlipDate = saved.pickSlipDate || getPickSlipDateFromValue(rawHeaderMatrix && rawHeaderMatrix[1] && rawHeaderMatrix[1][9]) || pickSlipDate;
+      pickSlipDate = saved.pickSlipDate || getPickSlipDateFromValue(rawHeaderMatrix && rawHeaderMatrix[1] && rawHeaderMatrix[1][9]) || '';
       rawFooterRows = saved.rawFooterRows || [];
       irFooterRow = saved.irFooterRow || [];
       pickedByIdentity = saved.pickedByIdentity || null;
@@ -4125,10 +4182,6 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         ? 'GENERIC ITEM — Item Description contains GENERIC.'
         : '';
       document.getElementById('lotDisplay').innerText = item.lot;
-      const lotLength = String(item.lot ?? '').replace(/\s/g, '').length;
-      const baseLotSize = Math.max(1.35, Math.min(2.1, window.innerWidth * 0.06 / 16));
-      const lotFontSize = Math.max(0.65, baseLotSize * (18 / Math.max(lotLength, 18)));
-      document.getElementById('lotDisplay').style.fontSize = `${lotFontSize}rem`;
       document.getElementById('expDisplay').innerText = item.expiry;
       document.getElementById('packageIdentityDisplay').innerText = `Package identity: ${item.code} · ${item.name} · Parent Lot: ${item.parentLot || '(not provided in pick slip)'}`;
 
@@ -4188,17 +4241,18 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           : item.requestedQty;
         const revisedQtyDisplay = isAdjusted ? `${item.finalPickedQty}${pickedTick}` : '';
 
+        const escapeSummaryText = value => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
         tr.innerHTML = `
           <td>${reportLabel}</td>
-          <td>${item.line}</td>
-          <td><strong>${item.code}</strong></td>
-          <td>${item.name}</td>
-          <td><strong>${item.uom}</strong></td>
-          <td><strong>${item.location}</strong></td>
-          <td>${item.lot}</td>
-          <td>${item.expiry}</td>
-          <td>${requestedQtyDisplay}</td>
-          <td style="color:#15803d; font-weight:bold;">${revisedQtyDisplay}</td>
+          <td>${escapeSummaryText(item.line)}</td>
+          <td><strong>${escapeSummaryText(item.code)}</strong></td>
+          <td>${escapeSummaryText(item.name)}</td>
+          <td><strong>${escapeSummaryText(item.uom)}</strong></td>
+          <td><strong>${escapeSummaryText(item.location)}</strong></td>
+          <td>${escapeSummaryText(item.lot)}</td>
+          <td>${escapeSummaryText(item.expiry)}</td>
+          <td>${escapeSummaryText(requestedQtyDisplay)}</td>
+          <td style="color:#15803d; font-weight:bold;">${escapeSummaryText(revisedQtyDisplay)}</td>
           <td>${statusLabel}</td>
         `;
         tbody.appendChild(tr);
