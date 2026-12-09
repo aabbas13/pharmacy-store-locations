@@ -375,6 +375,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   <nav class="app-tabs" aria-label="HMC apps">
     <button type="button" id="pickerTabButton" class="app-tab active" aria-current="page" onclick="switchAppView('picker')">📦 Pick Helper</button>
     <button type="button" id="doubleCheckTabButton" class="app-tab" onclick="switchAppView('doublecheck')">✓ Double Check</button>
+    <button type="button" id="cernerTabButton" class="app-tab hidden" onclick="switchAppView('cerner')">Cerner Pick Helper</button>
     <button type="button" id="itemSearchTabButton" class="app-tab" onclick="switchAppView('search')">🔎 Item Search</button>
   </nav>
 
@@ -869,6 +870,23 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     <section id="itemSearchResults" aria-live="polite"></section>
   </div>
 
+  <section id="cernerApp" class="card hidden" aria-labelledby="cernerTitle">
+    <h2 id="cernerTitle">Cerner Pick Helper</h2>
+    <form id="cernerLookup">
+      <label for="cernerSuffix">Last 4 digits of item number</label>
+      <input id="cernerSuffix" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required>
+      <label for="cernerQty">Quantity in item units</label>
+      <input id="cernerQty" type="number" min="1" step="1" required>
+      <button type="submit">Find item</button>
+      <button type="button" class="secondary" id="cernerRefresh">Refresh Location Master</button>
+    </form>
+    <p id="cernerStatus" role="status" aria-live="polite"></p>
+    <div id="cernerResults"></div>
+    <h3>Picking list</h3>
+    <p id="cernerListStatus" role="status"></p>
+    <ul id="cernerList"></ul>
+  </section>
+
   <div id="doubleCheckApp" class="double-check-app hidden">
 <div id="checkerIdentitySetup" class="identity-overlay" role="dialog" aria-modal="true" aria-labelledby="checkerIdentityTitle">
     <form id="checkerIdentityForm" class="identity-dialog">
@@ -933,7 +951,41 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   </div>
 
   <script>
+    let pickerAccess = false;
+    let cernerAccess = false;
+    let cernerAccount = '';
+    let cernerState = { lines: [], recent: {} };
+
+    function setPickerAccess(user, claims = {}) {
+      pickerAccess = claims.picking_helper === true;
+      cernerAccess = claims.cerner_pick_helper === true;
+      cernerAccount = user?.uid || '';
+      cernerState = { lines: [], recent: {} };
+      try {
+        if (cernerAccount) cernerState = JSON.parse(localStorage.getItem('hmc_cerner_' + cernerAccount)) || cernerState;
+      } catch {}
+      ['pickerTabButton', 'doubleCheckTabButton', 'itemSearchTabButton'].forEach(id => {
+        document.getElementById(id).classList.toggle('hidden', !pickerAccess);
+      });
+      document.getElementById('cernerTabButton').classList.toggle('hidden', !cernerAccess);
+      document.getElementById('cernerLookup').reset();
+      document.getElementById('cernerResults').replaceChildren();
+      document.getElementById('cernerStatus').textContent = '';
+      if (pickerAccess || cernerAccess) switchAppView(pickerAccess ? 'picker' : 'cerner');
+      else {
+        document.getElementById('cernerApp').classList.add('hidden');
+        document.getElementById('cernerList').replaceChildren();
+        document.getElementById('cernerListStatus').textContent = '';
+      }
+    }
+
     function switchAppView(view) {
+      if (view === 'cerner' ? !cernerAccess : !pickerAccess) return;
+      const showCerner = view === 'cerner';
+      document.getElementById('cernerApp').classList.toggle('hidden', !showCerner);
+      document.getElementById('cernerTabButton').classList.toggle('active', showCerner);
+      document.getElementById('cernerTabButton').toggleAttribute('aria-current', showCerner);
+      if (showCerner) renderCernerList();
       const showPicker = view === 'picker';
       const showDoubleCheck = view === 'doublecheck';
       const showSearch = view === 'search';
@@ -1046,6 +1098,151 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     function searchText(value) {
       return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
     }
+
+    function saveCernerState() {
+      if (!cernerAccount) return;
+      try { localStorage.setItem('hmc_cerner_' + cernerAccount, JSON.stringify(cernerState)); } catch {}
+    }
+
+    function rememberCernerPick(item, config) {
+      if (!config || !cernerAccount) return;
+      cernerState.recent[packageConfigKey(item.code, item.name, item.parentLot)] = { at: Date.now(), config };
+      saveCernerState();
+    }
+
+    function cernerMatches(suffix) {
+      const records = buildItemSearchCatalog();
+      const seenCodes = new Set(records.map(record => String(record.code)));
+      for (const [code, location] of Object.entries(locationMap)) {
+        if (!seenCodes.has(code)) records.push({ code, location });
+      }
+      return records.filter(item => String(item.code).endsWith(suffix)).map(item => {
+        const recent = cernerState.recent[packageConfigKey(item.code, item.name, item.parentLot)];
+        return { ...item, package: recent?.config || item.package || null, lastUsed: recent?.at || 0 };
+      }).sort((a, b) => b.lastUsed - a.lastUsed);
+    }
+
+    function cernerBreakdown(quantity, config) {
+      const size = value => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : 0;
+      const pack = size(config?.packSize);
+      const denominations = [
+        ['carton', pack * size(config?.cartonSize)], ['catch', pack * size(config?.catchSize)],
+        ['pack', pack], ['strip', size(config?.stripSize)], ['loose unit', 1]
+      ];
+      const parts = [];
+      for (const [label, capacity] of denominations) {
+        if (!capacity) continue;
+        const count = Math.floor(quantity / capacity);
+        if (!count) continue;
+        const plural = label === 'catch' ? 'catches' : label + 's';
+        parts.push(count + ' ' + (count === 1 ? label : plural));
+        quantity %= capacity;
+      }
+      return parts.join(' + ');
+    }
+
+    function cernerItemText(item) {
+      return [item.code, item.name, item.parentLot && 'Brand: ' + item.parentLot].filter(Boolean).join(' · ');
+    }
+
+    function cernerPackageText(item, quantity) {
+      const config = item.package;
+      const count = quantity + ' ' + (item.uom || 'units');
+      if (!config || ![config.packSize, config.stripSize].some(value => Number(value) > 0)) {
+        return count + ' · Package sizes unavailable';
+      }
+      const sizes = [[config.packSize, 'units/pack'], [config.cartonSize, 'packs/carton'],
+        [config.catchSize, 'packs/catch'], [config.stripSize, 'units/strip']]
+        .filter(([value]) => Number(value) > 0).map(([value, label]) => value + ' ' + label);
+      return count + ' · ' + cernerBreakdown(quantity, config) + ' · ' + sizes.join(', ');
+    }
+
+    function cernerButton(label, action) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'secondary';
+      button.textContent = label;
+      button.addEventListener('click', action);
+      return button;
+    }
+
+    function renderCernerList() {
+      if (!cernerAccess) return;
+      const list = document.getElementById('cernerList');
+      list.replaceChildren();
+      const pending = cernerState.lines.filter(line => !line.picked).length;
+      document.getElementById('cernerListStatus').textContent = cernerState.lines.length
+        ? pending + ' pending · ' + (cernerState.lines.length - pending) + ' picked'
+        : 'No items added yet.';
+      cernerState.lines.forEach((line, index) => {
+        const row = document.createElement('li');
+        const details = document.createElement('p');
+        details.textContent = cernerItemText(line.item) + ' · ' + (line.item.location || 'Location unavailable') +
+          ' · ' + cernerPackageText(line.item, line.quantity);
+        const pick = cernerButton(line.picked ? 'Picked' : 'Mark picked', () => {
+          if (!cernerAccess) return;
+          line.picked = true;
+          rememberCernerPick(line.item, line.item.package);
+          saveCernerState();
+          renderCernerList();
+        });
+        pick.disabled = line.picked;
+        row.append(details, pick, cernerButton('Remove', () => {
+          if (!cernerAccess) return;
+          cernerState.lines.splice(index, 1);
+          saveCernerState();
+          renderCernerList();
+        }));
+        list.append(row);
+      });
+    }
+
+    document.getElementById('cernerLookup').addEventListener('submit', event => {
+      event.preventDefault();
+      if (!cernerAccess) return;
+      const suffix = document.getElementById('cernerSuffix').value;
+      const quantity = document.getElementById('cernerQty').valueAsNumber;
+      if (!/^[0-9]{4}$/.test(suffix) || !Number.isSafeInteger(quantity) || quantity <= 0) return;
+      const matches = cernerMatches(suffix);
+      const status = document.getElementById('cernerStatus');
+      const results = document.getElementById('cernerResults');
+      results.replaceChildren();
+      status.textContent = matches.length > 1 ? 'Multiple matches. Check the full item number and brand before picking.'
+        : matches.length ? 'Confirm the item before picking.' : 'No match. Refresh the Location Master and try again.';
+      for (const item of matches) {
+        const card = document.createElement('article');
+        card.className = 'card';
+        const name = document.createElement('strong');
+        name.textContent = cernerItemText(item);
+        const detail = document.createElement('p');
+        detail.textContent = (item.location || 'Location unavailable') +
+          (item.subinventory ? ' · ' + item.subinventory : '') + ' · ' + cernerPackageText(item, quantity) +
+          (item.lastUsed ? ' · Last used on this device' : '');
+        const add = picked => {
+          if (!cernerAccess) return;
+          cernerState.lines.push({ item, quantity, picked });
+          if (picked) rememberCernerPick(item, item.package);
+          saveCernerState();
+          renderCernerList();
+          results.replaceChildren();
+          status.textContent = picked ? 'Item marked picked.' : 'Item added to the picking list.';
+          event.target.reset();
+          document.getElementById('cernerSuffix').focus();
+        };
+        card.append(name, detail, cernerButton('Add to list', () => add(false)),
+          cernerButton('Mark picked now', () => add(true)));
+        results.append(card);
+      }
+    });
+
+    document.getElementById('cernerRefresh').addEventListener('click', async () => {
+      if (!cernerAccess) return;
+      const status = document.getElementById('cernerStatus');
+      status.textContent = 'Refreshing Location Master…';
+      document.getElementById('cernerResults').replaceChildren();
+      await refreshGoogleLocationMaster();
+      if (cernerAccess) status.textContent = document.getElementById('googleLocationStatus').textContent;
+    });
 
     function speakItemSuffix(digits) {
       if (!isSpeechOutputEnabled() || !('speechSynthesis' in window)) return;
@@ -4009,6 +4206,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       if (!item) return;
       const newlyConfirmed = !item.itemPicked;
       item.itemPicked = true;
+      rememberCernerPick(item, getPackageConfig(item));
       item.comment = document.getElementById('itemComment').value.trim();
       pickedPlacementLocation = cleanPlacementValue(document.getElementById('pickConfirmPlacement').value);
       item.pickedPlacement = pickedPlacementLocation;
@@ -5430,11 +5628,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         showError("This temporary password must be changed before you can use Picker.");
       }
 
-      function unlockPicker(user) {
+      function unlockPicker(user, claims) {
         const priorUid = sessionStorage.getItem("hmc_auth_uid");
         if (priorUid && priorUid !== user.uid) clearPickingSession();
         sessionStorage.setItem("hmc_auth_uid", user.uid);
         passwordChangeForm.hidden = true;
+        setPickerAccess(user, claims);
         gate.hidden = true;
         document.documentElement.classList.remove("auth-locked");
         if (!document.getElementById("storeAppsSignOut")) {
@@ -5465,6 +5664,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         auth.setPersistence(firebase.auth.Auth.Persistence.SESSION).then(() => {
           auth.onAuthStateChanged(async (user) => {
             if (!user) {
+              setPickerAccess(null);
               document.documentElement.classList.add("auth-locked");
               gate.hidden = false;
               document.getElementById("storeAppsSignOut")?.remove();
@@ -5478,7 +5678,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
             try {
               const tokenResult = await user.getIdTokenResult();
-              if (!tokenResult.claims.picking_helper) {
+              if (tokenResult.claims.picking_helper !== true && tokenResult.claims.cerner_pick_helper !== true) {
                 deniedAccess = true;
                 clearPickingSession();
                 await auth.signOut();
@@ -5491,7 +5691,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
                 setPasswordChangeMode();
                 return;
               }
-              unlockPicker(user);
+              unlockPicker(user, tokenResult.claims);
             } catch (error) {
               showError("Could not verify account access. Connect to the internet and sign in again.");
               await auth.signOut();
@@ -5540,7 +5740,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             await user.updatePassword(newPassword);
             localStorage.setItem(`hmc_picker_password_changed_${user.uid}`, "1");
             passwordChangeForm.reset();
-            unlockPicker(user);
+            unlockPicker(user, (await user.getIdTokenResult()).claims);
           } catch (error) {
             console.error("Picker first-password change failed:", error);
             const detail = error && error.code === "auth/requires-recent-login"

@@ -131,7 +131,7 @@ def list_users() -> None:
         claims = user.custom_claims or {}
         access = ", ".join(
             label
-            for claim, label in (("mobile_app", "Store mobile"), ("picking_helper", "Picker HTML"))
+            for claim, label in (("mobile_app", "Store mobile"), ("picking_helper", "Picker HTML"), ("cerner_pick_helper", "Cerner Pick Helper"))
             if claims.get(claim)
         ) or "no app access"
         admin = ", user admin" if claims.get("store_admin") else ""
@@ -163,6 +163,15 @@ def set_app_access_for_user() -> None:
         return
     assign_app_access(user.uid, choice)
     print(f"App access updated for {user.email}; they must sign in again.")
+
+
+def set_cerner_access(enabled: bool) -> None:
+    user = get_user(input("Account email: "))
+    claims = dict(user.custom_claims or {})
+    claims["cerner_pick_helper"] = enabled
+    auth.set_custom_user_claims(user.uid, claims)
+    auth.revoke_refresh_tokens(user.uid)
+    print(f"Cerner Pick Helper access updated for {user.email}; they must sign in again.")
 
 
 def set_store_admin(enabled: bool) -> None:
@@ -218,6 +227,8 @@ def main() -> None:
         "7": ("Disable account", lambda: set_user_disabled(True)),
         "8": ("Enable account", lambda: set_user_disabled(False)),
         "9": ("Delete account", delete_user),
+        "10": ("Grant Cerner Pick Helper access", lambda: set_cerner_access(True)),
+        "11": ("Remove Cerner Pick Helper access", lambda: set_cerner_access(False)),
     }
     while True:
         print("\nStore Apps User Management")
