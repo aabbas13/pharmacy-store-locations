@@ -172,6 +172,10 @@ def queue_password_change(result: dict, email: str) -> None:
     st.session_state["password_change_email"] = email
 
 
+def has_store_mobile_access(claims) -> bool:
+    return claims.get("mobile_app") is True or claims.get("store_admin") is True
+
+
 def restore_browser_auth_session() -> None:
     clear_requested = bool(st.session_state.pop("_clear_browser_auth", False))
     if clear_requested:
@@ -244,7 +248,7 @@ def restore_browser_auth_session() -> None:
             st.session_state["store_admin_email"] = decoded.get("email", email)
             st.session_state.pop("show_user_management_login", None)
             st.rerun()
-        elif role == "store" and decoded.get("mobile_app", False):
+        elif role == "store" and has_store_mobile_access(decoded):
             st.session_state["store_locations_id_token"] = refreshed["id_token"]
             st.session_state["store_locations_refresh_token"] = refreshed.get(
                 "refresh_token", refresh_token
@@ -368,7 +372,7 @@ def show_firebase_login(message: str = "") -> None:
         if decoded.get("must_change_password", False):
             queue_password_change(result, decoded.get("email", email.strip()))
             st.rerun()
-        if not decoded.get("mobile_app", False):
+        if not has_store_mobile_access(decoded):
             st.error("This account is not enabled for the mobile app. Contact the administrator.")
             return
         st.session_state["store_locations_id_token"] = result["idToken"]
@@ -550,9 +554,9 @@ def render_user_management() -> None:
                 "Email": user.email or "",
                 "Name": user.display_name or "",
                 "Status": "Disabled" if user.disabled else "Active",
-                "Mobile app access": "Yes" if (user.custom_claims or {}).get("mobile_app") else "No",
-                "Picker HTML access": "Yes" if (user.custom_claims or {}).get("picking_helper") else "No",
-                "Cerner access": "Yes" if (user.custom_claims or {}).get("cerner_pick_helper") else "No",
+                "Mobile app access": "Yes" if has_store_mobile_access(user.custom_claims or {}) else "No",
+                "Picker HTML access": "Yes" if ((user.custom_claims or {}).get("picking_helper") or (user.custom_claims or {}).get("store_admin")) else "No",
+                "Cerner access": "Yes" if ((user.custom_claims or {}).get("cerner_pick_helper") or (user.custom_claims or {}).get("store_admin")) else "No",
                 "Administrator": "Yes" if (user.custom_claims or {}).get("store_admin") else "No",
             }
             for user in users
@@ -695,7 +699,7 @@ def require_firebase_user() -> None:
         show_firebase_login("Your access is no longer active. Please sign in again.")
         st.stop()
 
-    if not decoded.get("mobile_app", False):
+    if not has_store_mobile_access(decoded):
         clear_firebase_session()
         st.title("🔐 Store Locations Sign In")
         st.error("This account is not enabled for the mobile app. Contact the administrator.")

@@ -968,8 +968,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     let cernerState = { lines: [], recent: {} };
 
     function setPickerAccess(user, claims = {}) {
-      pickerAccess = claims.picking_helper === true;
-      cernerAccess = claims.cerner_pick_helper === true;
+      const isAdmin = claims.store_admin === true;
+      pickerAccess = isAdmin || claims.picking_helper === true;
+      cernerAccess = isAdmin || claims.cerner_pick_helper === true;
       cernerAccount = user?.uid || '';
       cernerState = { lines: [], recent: {} };
       try {
@@ -5641,7 +5642,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         showError("This temporary password must be changed before you can use Picker.");
       }
 
-      function unlockPicker(user, claims) {
+      function unlockPicker(user, claims, auth) {
         const priorUid = sessionStorage.getItem("hmc_auth_uid");
         if (priorUid && priorUid !== user.uid) clearPickingSession();
         sessionStorage.setItem("hmc_auth_uid", user.uid);
@@ -5697,7 +5698,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
             try {
               const tokenResult = await user.getIdTokenResult();
-              if (tokenResult.claims.picking_helper !== true && tokenResult.claims.cerner_pick_helper !== true) {
+              const claims = tokenResult.claims;
+              if (![claims.store_admin, claims.picking_helper, claims.cerner_pick_helper].some(value => value === true)) {
                 deniedAccess = true;
                 clearPickingSession();
                 await auth.signOut();
@@ -5710,7 +5712,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
                 setPasswordChangeMode();
                 return;
               }
-              unlockPicker(user, tokenResult.claims);
+              unlockPicker(user, tokenResult.claims, auth);
             } catch (error) {
               showError("Could not verify account access. Connect to the internet and sign in again.");
               await auth.signOut();
@@ -5760,7 +5762,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             await user.updatePassword(newPassword);
             localStorage.setItem(`hmc_picker_password_changed_${user.uid}`, "1");
             passwordChangeForm.reset();
-            unlockPicker(user, (await user.getIdTokenResult()).claims);
+            unlockPicker(user, (await user.getIdTokenResult()).claims, auth);
           } catch (error) {
             console.error("Picker first-password change failed:", error);
             const detail = error && error.code === "auth/requires-recent-login"
