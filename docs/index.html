@@ -201,6 +201,13 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
     .pkg-row-2 { display: flex; gap: 8px; align-items: flex-end; margin-bottom: 12px; }
 
+    .cerner-lookup-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .cerner-lookup-fields input { width: 100%; font-size: 1rem; }
+    .cerner-queue { list-style: none; margin: 0; padding: 0; }
+    .cerner-item-card { margin: 10px 0; }
+    .cerner-item-card .location-box { margin-top: 8px; }
+    .cerner-item-card .grid-4 { grid-template-columns: repeat(auto-fit, minmax(68px, 1fr)); }
+    .cerner-item-card .picker-main-actions { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
     .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; margin-bottom: 12px; }
     .calc-box { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 8px; text-align: center; }
     .calc-val { font-size: 1.3rem; font-weight: bold; color: var(--primary); }
@@ -884,18 +891,26 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   <section id="cernerApp" class="card hidden" aria-labelledby="cernerTitle">
     <h2 id="cernerTitle">Cerner Pick Helper</h2>
     <form id="cernerLookup">
-      <label for="cernerSuffix">Last 4 digits of item number</label>
-      <input id="cernerSuffix" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required>
-      <label for="cernerQty">Quantity in item units</label>
-      <input id="cernerQty" type="number" min="1" step="1" required>
-      <button type="submit">Find item</button>
-      <button type="button" class="secondary" id="cernerRefresh">Refresh Location Master</button>
+      <div class="cerner-lookup-fields">
+        <div>
+          <label for="cernerSuffix">Last 4 digits of item number</label>
+          <input id="cernerSuffix" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required>
+        </div>
+        <div>
+          <label for="cernerQty">Quantity in item units</label>
+          <input id="cernerQty" type="number" min="1" step="1" required>
+        </div>
+      </div>
+      <div class="picker-main-actions">
+        <button type="submit" class="confirm-item-btn">Find item</button>
+        <button type="button" class="secondary" id="cernerRefresh">Refresh Location Master</button>
+      </div>
     </form>
     <p id="cernerStatus" role="status" aria-live="polite"></p>
     <div id="cernerResults"></div>
     <h3>Picking list</h3>
     <p id="cernerListStatus" role="status"></p>
-    <ul id="cernerList"></ul>
+    <ul id="cernerList" class="cerner-queue"></ul>
   </section>
 
   <div id="doubleCheckApp" class="double-check-app hidden">
@@ -1134,39 +1149,48 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       }).sort((a, b) => b.lastUsed - a.lastUsed);
     }
 
-    function cernerBreakdown(quantity, config) {
+    function cernerPackageCounts(quantity, config) {
       const size = value => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : 0;
       const pack = size(config?.packSize);
-      const denominations = [
-        ['carton', pack * size(config?.cartonSize)], ['catch', pack * size(config?.catchSize)],
-        ['pack', pack], ['strip', size(config?.stripSize)], ['loose unit', 1]
-      ];
-      const parts = [];
-      for (const [label, capacity] of denominations) {
-        if (!capacity) continue;
-        const count = Math.floor(quantity / capacity);
-        if (!count) continue;
-        const plural = label === 'catch' ? 'catches' : label + 's';
-        parts.push(count + ' ' + (count === 1 ? label : plural));
-        quantity %= capacity;
-      }
-      return parts.join(' + ');
+      return [
+        ['Cartons', pack * size(config?.cartonSize)], ['Catches', pack * size(config?.catchSize)],
+        ['Packs', pack], ['Strips', size(config?.stripSize)], ['Loose units', 1]
+      ].map(([label, capacity]) => {
+        const count = capacity ? Math.floor(quantity / capacity) : 0;
+        if (capacity) quantity %= capacity;
+        return { label, count };
+      });
     }
 
-    function cernerItemText(item) {
-      return [item.code, item.name, item.parentLot && 'Brand: ' + item.parentLot].filter(Boolean).join(' · ');
-    }
-
-    function cernerPackageText(item, quantity) {
+    function renderCernerItemCard(card, item, quantity, status, counter, buttons) {
       const config = item.package;
-      const count = quantity + ' ' + (item.uom || 'units');
-      if (!config || ![config.packSize, config.stripSize].some(value => Number(value) > 0)) {
-        return count + ' · Package sizes unavailable';
-      }
-      const sizes = [[config.packSize, 'units/pack'], [config.cartonSize, 'packs/carton'],
-        [config.catchSize, 'packs/catch'], [config.stripSize, 'units/strip']]
-        .filter(([value]) => Number(value) > 0).map(([value, label]) => value + ' ' + label);
-      return count + ' · ' + cernerBreakdown(quantity, config) + ' · ' + sizes.join(', ');
+      const sizes = [[config?.packSize, 'units/pack'], [config?.cartonSize, 'packs/carton'],
+        [config?.catchSize, 'packs/catch'], [config?.stripSize, 'units/strip']]
+        .filter(([value]) => Number(value) > 0).map(([value, label]) => searchText(value) + ' ' + label);
+      if (item.lastUsed && sizes.length) sizes.push('Last used on this device');
+      const meta = [item.parentLot && 'Brand: ' + item.parentLot, item.subinventory].filter(Boolean);
+      const counts = cernerPackageCounts(quantity, config);
+      card.className = 'card cerner-item-card';
+      card.innerHTML = `
+        <div class="item-header">
+          <span class="item-counter">${searchText(counter)}</span>
+          <span class="status-badge ${status === 'Picked' ? 'badge-done' : 'badge-pending'}">${searchText(status)}</span>
+        </div>
+        <div class="item-code">ITEM: ${searchText(item.code)}</div>
+        <div class="item-name">${searchText(item.name || item.code)}</div>
+        ${meta.length ? '<p>' + searchText(meta.join(' · ')) + '</p>' : ''}
+        <div class="location-box"><div>
+          <div class="location-title">SHELF LOCATION</div>
+          <div class="location-value">${searchText(item.location || 'Location unavailable')}</div>
+        </div></div>
+        <strong>Quantity to pick: ${quantity} ${searchText(item.uom || 'units')}</strong>
+        <div class="grid-4">${counts.map(({ label, count }) =>
+          '<div class="calc-box"><div class="calc-val">' + count +
+          '</div><div class="calc-lbl">' + label + '</div></div>').join('')}</div>
+        <small>${sizes.join(' · ') || 'Package sizes unavailable'}</small>
+        <div class="picker-main-actions"></div>
+      `;
+      card.querySelector('.picker-main-actions').append(...buttons);
     }
 
     function cernerButton(label, action) {
@@ -1188,9 +1212,6 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         : 'No items added yet.';
       cernerState.lines.forEach((line, index) => {
         const row = document.createElement('li');
-        const details = document.createElement('p');
-        details.textContent = cernerItemText(line.item) + ' · ' + (line.item.location || 'Location unavailable') +
-          ' · ' + cernerPackageText(line.item, line.quantity);
         const pick = cernerButton(line.picked ? 'Picked' : 'Mark picked', () => {
           if (!cernerAccess) return;
           line.picked = true;
@@ -1199,12 +1220,15 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           renderCernerList();
         });
         pick.disabled = line.picked;
-        row.append(details, pick, cernerButton('Remove', () => {
+        if (!line.picked) pick.className = 'confirm-item-btn';
+        const remove = cernerButton('Remove', () => {
           if (!cernerAccess) return;
           cernerState.lines.splice(index, 1);
           saveCernerState();
           renderCernerList();
-        }));
+        });
+        renderCernerItemCard(row, line.item, line.quantity, line.picked ? 'Picked' : 'Pending',
+          'Item ' + (index + 1) + ' of ' + cernerState.lines.length, [pick, remove]);
         list.append(row);
       });
     }
@@ -1221,15 +1245,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       results.replaceChildren();
       status.textContent = matches.length > 1 ? 'Multiple matches. Check the full item number and brand before picking.'
         : matches.length ? 'Confirm the item before picking.' : 'No match. Refresh the Location Master and try again.';
-      for (const item of matches) {
+      matches.forEach((item, index) => {
         const card = document.createElement('article');
-        card.className = 'card';
-        const name = document.createElement('strong');
-        name.textContent = cernerItemText(item);
-        const detail = document.createElement('p');
-        detail.textContent = (item.location || 'Location unavailable') +
-          (item.subinventory ? ' · ' + item.subinventory : '') + ' · ' + cernerPackageText(item, quantity) +
-          (item.lastUsed ? ' · Last used on this device' : '');
         const add = picked => {
           if (!cernerAccess) return;
           cernerState.lines.push({ item, quantity, picked });
@@ -1241,10 +1258,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           event.target.reset();
           document.getElementById('cernerSuffix').focus();
         };
-        card.append(name, detail, cernerButton('Add to list', () => add(false)),
-          cernerButton('Mark picked now', () => add(true)));
+        const pick = cernerButton('Mark picked now', () => add(true));
+        pick.className = 'confirm-item-btn';
+        renderCernerItemCard(card, item, quantity, 'Pending', 'Match ' + (index + 1) + ' of ' + matches.length,
+          [pick, cernerButton('Add to list', () => add(false))]);
         results.append(card);
-      }
+      });
     });
 
     document.getElementById('cernerRefresh').addEventListener('click', async () => {
