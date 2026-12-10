@@ -319,9 +319,17 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 <body>
   <section id="storeAppsAuthGate" aria-label="Store Apps sign in">
     <div id="storeAppsAuthCard">
-      <h1>Store Apps sign in</h1>
-      <p>Use your individual storekeeper account to continue.</p>
+      <h1>HMC Pharmacy Store Apps</h1>
       <form id="storeAppsLoginForm">
+        <h2 style="font-size:1rem;margin:0 0 12px;">Staff sign in</h2>
+        <label for="storeAppsStartMode">Open after signing in</label>
+        <select id="storeAppsStartMode">
+          <option value="">My available mode</option>
+          <option value="picker">Pick Helper</option>
+          <option value="cerner">Cerner Pick Helper</option>
+          <option value="doublecheck">Double Check</option>
+          <option value="search">Item Search</option>
+        </select>
         <label for="storeAppsEmail">Email</label>
         <input id="storeAppsEmail" type="email" autocomplete="username" required>
         <label for="storeAppsPassword">Password</label>
@@ -338,6 +346,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         <button id="storeAppsPasswordChangeButton" type="submit">Change password</button>
       </form>
       <div id="storeAppsAuthError" role="alert"></div>
+      <div style="margin-top:16px;padding-top:14px;border-top:1px solid #cbd5e1;">
+        <a href="https://pharmacy-store-locations-qr8hwwliwm9mjtsbawknrc.streamlit.app/?view=user-management" style="font-weight:700;color:#1d4ed8;">Admin sign in for user management</a>
+      </div>
     </div>
   </section>
 
@@ -5586,6 +5597,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       const loginForm = document.getElementById("storeAppsLoginForm");
       const passwordChangeForm = document.getElementById("storeAppsPasswordChangeForm");
       const loginButton = document.getElementById("storeAppsLoginButton");
+      const startMode = document.getElementById("storeAppsStartMode");
+      let requestedMode = '';
       const changeButton = document.getElementById("storeAppsPasswordChangeButton");
       const message = document.getElementById("storeAppsAuthError");
       const storeMobileAppUrl = "https://pharmacy-store-locations-qr8hwwliwm9mjtsbawknrc.streamlit.app/";
@@ -5634,6 +5647,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         sessionStorage.setItem("hmc_auth_uid", user.uid);
         passwordChangeForm.hidden = true;
         setPickerAccess(user, claims);
+        if (requestedMode) {
+          const canOpenMode = requestedMode === 'cerner' ? cernerAccess : pickerAccess;
+          if (canOpenMode) switchAppView(requestedMode);
+          else alert('Your account does not have access to the selected mode. Your available mode will open instead.');
+          requestedMode = '';
+        }
         gate.hidden = true;
         document.documentElement.classList.remove("auth-locked");
         if (!document.getElementById("storeAppsSignOut")) {
@@ -5702,6 +5721,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         loginForm.addEventListener("submit", async (event) => {
           event.preventDefault();
           loginButton.disabled = true;
+          requestedMode = startMode.value;
           showError("");
           try {
             await auth.signInWithEmailAndPassword(

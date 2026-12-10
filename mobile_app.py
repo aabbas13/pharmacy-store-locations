@@ -552,6 +552,7 @@ def render_user_management() -> None:
                 "Status": "Disabled" if user.disabled else "Active",
                 "Mobile app access": "Yes" if (user.custom_claims or {}).get("mobile_app") else "No",
                 "Picker HTML access": "Yes" if (user.custom_claims or {}).get("picking_helper") else "No",
+                "Cerner access": "Yes" if (user.custom_claims or {}).get("cerner_pick_helper") else "No",
                 "Administrator": "Yes" if (user.custom_claims or {}).get("store_admin") else "No",
             }
             for user in users
@@ -572,7 +573,7 @@ def render_user_management() -> None:
         key="managed_storekeeper_email",
     )
     selected_user = next(user for user in eligible_users if user.email == selected_email)
-    c_mobile, c_picker, c_status = st.columns(3)
+    c_mobile, c_picker, c_cerner, c_status = st.columns(4)
     claims = selected_user.custom_claims or {}
     has_mobile_access = bool(claims.get("mobile_app"))
     has_picker_access = bool(claims.get("picking_helper"))
@@ -592,6 +593,16 @@ def render_user_management() -> None:
             st.rerun()
         except firebase_admin.exceptions.FirebaseError as exc:
             st.error(f"Could not update Picker access: {exc}")
+
+    has_cerner_access = bool(claims.get("cerner_pick_helper"))
+    cerner_label = "Remove Cerner access" if has_cerner_access else "Grant Cerner access"
+    if c_cerner.button(cerner_label, use_container_width=True):
+        try:
+            set_user_app_access(selected_user, "cerner_pick_helper", not has_cerner_access, app)
+            st.success(f"Updated Cerner access for {selected_email}. They must sign in again.")
+            st.rerun()
+        except firebase_admin.exceptions.FirebaseError as exc:
+            st.error(f"Could not update Cerner access: {exc}")
 
     if selected_user.disabled:
         if c_status.button("Enable account", use_container_width=True):
@@ -636,6 +647,9 @@ def render_user_management() -> None:
 
 
 def route_user_management() -> bool:
+    if st.query_params.get("view") == "user-management":
+        del st.query_params["view"]
+        st.session_state["show_user_management_login"] = True
     if st.session_state.get("show_user_management_login") and not st.session_state.get(
         "store_admin_id_token"
     ):
