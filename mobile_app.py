@@ -1,5 +1,6 @@
 import json
 import html
+import logging
 import requests
 import firebase_admin
 from firebase_admin import auth as firebase_auth
@@ -1196,10 +1197,13 @@ items = load_data()
 @st.cache_data(ttl=60, max_entries=1)
 def export_spreadsheet_copy(spreadsheet_id: str) -> bytes:
     """Return a short-lived Excel export of the complete Google workbook."""
-    return gc.export(
+    content = gc.export(
         spreadsheet_id,
         format="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
+    if not content.startswith(b"PK\x03\x04"):
+        raise ValueError("Google did not return an Excel workbook.")
+    return content
 
 
 def assign_item_to_location(item: dict, location: str) -> str:
@@ -1282,8 +1286,19 @@ with col_sheet_btn:
             use_container_width=True,
             help="Download a copy of the complete Google Sheets workbook as an Excel file.",
         )
-    except Exception:
-        st.error("Could not prepare the sheet copy. Please try again later.")
+    except (gspread.exceptions.APIError, requests.RequestException, ValueError) as error:
+        response = getattr(error, "response", None)
+        logging.getLogger(__name__).warning(
+            "Store workbook export failed: %s (HTTP %s)",
+            type(error).__name__, getattr(response, "status_code", "unknown"),
+        )
+        st.caption("The app could not prepare the copy. Download it in Google Sheets using your Google account.")
+        sheet_id = urllib.parse.quote(spreadsheet.id, safe="")
+        st.link_button(
+            "Download Excel from Google Sheets",
+            f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx",
+            use_container_width=True,
+        )
 
 save_persistent_state({"app_mode": app_mode})
 
