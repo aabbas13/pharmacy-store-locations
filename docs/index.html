@@ -898,7 +898,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         </div>
         <div>
           <label for="cernerQty">Quantity in item units</label>
-          <input id="cernerQty" type="number" min="1" step="1" required>
+          <input id="cernerQty" type="number" min="1" step="1" placeholder="Optional">
         </div>
       </div>
       <div class="picker-main-actions">
@@ -908,6 +908,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     </form>
     <p id="cernerStatus" role="status" aria-live="polite"></p>
     <div id="cernerResults"></div>
+    <div id="cernerNextActions" class="picker-main-actions hidden">
+      <button type="button" class="secondary" id="cernerAddAnother">Add another</button>
+      <button type="button" class="confirm-item-btn" id="cernerStartPicking">Start picking</button>
+    </div>
     <h3>Picking list</h3>
     <p id="cernerListStatus" role="status"></p>
     <ul id="cernerList" class="cerner-queue"></ul>
@@ -1169,7 +1173,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         .filter(([value]) => Number(value) > 0).map(([value, label]) => searchText(value) + ' ' + label);
       if (item.lastUsed && sizes.length) sizes.push('Last used on this device');
       const meta = [item.parentLot && 'Brand: ' + item.parentLot, item.subinventory].filter(Boolean);
-      const counts = cernerPackageCounts(quantity, config);
+      const counts = quantity === null ? [] : cernerPackageCounts(quantity, config);
       card.className = 'card cerner-item-card';
       card.innerHTML = `
         <div class="item-header">
@@ -1183,8 +1187,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           <div class="location-title">SHELF LOCATION</div>
           <div class="location-value">${searchText(item.location || 'Location unavailable')}</div>
         </div></div>
-        <strong>Quantity to pick: ${quantity} ${searchText(item.uom || 'units')}</strong>
-        <div class="grid-4">${counts.map(({ label, count }) =>
+        <strong>Quantity to pick: ${quantity === null ? 'Quantity skipped' : quantity + ' ' + searchText(item.uom || 'units')}</strong>
+        <div class="grid-4"${counts.length ? '' : ' hidden'}>${counts.map(({ label, count }) =>
           '<div class="calc-box"><div class="calc-val">' + count +
           '</div><div class="calc-lbl">' + label + '</div></div>').join('')}</div>
         <small>${sizes.join(' · ') || 'Package sizes unavailable'}</small>
@@ -1207,6 +1211,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       const list = document.getElementById('cernerList');
       list.replaceChildren();
       const pending = cernerState.lines.filter(line => !line.picked).length;
+      document.getElementById('cernerNextActions').classList.toggle('hidden', !pending || !!cernerState.picking);
       document.getElementById('cernerListStatus').textContent = cernerState.lines.length
         ? pending + ' pending · ' + (cernerState.lines.length - pending) + ' picked'
         : 'No items added yet.';
@@ -1219,7 +1224,6 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           saveCernerState();
           renderCernerList();
         });
-        pick.disabled = line.picked;
         if (!line.picked) pick.className = 'confirm-item-btn';
         const remove = cernerButton('Remove', () => {
           if (!cernerAccess) return;
@@ -1228,42 +1232,74 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           renderCernerList();
         });
         renderCernerItemCard(row, line.item, line.quantity, line.picked ? 'Picked' : 'Pending',
-          'Item ' + (index + 1) + ' of ' + cernerState.lines.length, [pick, remove]);
+          'Item ' + (index + 1) + ' of ' + cernerState.lines.length,
+          line.picked || !cernerState.picking ? [remove] : [pick, remove]);
         list.append(row);
       });
     }
+
+    function compareCernerPickingOrder(a, b) {
+      return Number(!!a.picked) - Number(!!b.picked) ||
+        compareLocations(getPrimaryLocation(a.item), getPrimaryLocation(b.item));
+    }
+
+    document.getElementById('cernerSuffix').addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      if (event.target.reportValidity()) document.getElementById('cernerQty').focus();
+    });
+
+    document.getElementById('cernerAddAnother').addEventListener('click', () => {
+      document.getElementById('cernerSuffix').focus();
+    });
+
+    document.getElementById('cernerStartPicking').addEventListener('click', () => {
+      if (!cernerAccess || !cernerState.lines.some(line => !line.picked)) return;
+      cernerState.lines.sort(compareCernerPickingOrder);
+      cernerState.picking = true;
+      saveCernerState();
+      renderCernerList();
+      document.getElementById('cernerStatus').textContent = 'Picking list sorted by shelf location.';
+      document.querySelector('#cernerList .confirm-item-btn')?.focus();
+    });
 
     document.getElementById('cernerLookup').addEventListener('submit', event => {
       event.preventDefault();
       if (!cernerAccess) return;
       const suffix = document.getElementById('cernerSuffix').value;
-      const quantity = document.getElementById('cernerQty').valueAsNumber;
-      if (!/^[0-9]{4}$/.test(suffix) || !Number.isSafeInteger(quantity) || quantity <= 0) return;
+      const quantityInput = document.getElementById('cernerQty');
+      const quantity = quantityInput.value === '' ? null : quantityInput.valueAsNumber;
+      if (!/^[0-9]{4}$/.test(suffix) ||
+          (quantity !== null && (!Number.isSafeInteger(quantity) || quantity <= 0))) return;
       const matches = cernerMatches(suffix);
       const status = document.getElementById('cernerStatus');
       const results = document.getElementById('cernerResults');
       results.replaceChildren();
-      status.textContent = matches.length > 1 ? 'Multiple matches. Check the full item number and brand before picking.'
-        : matches.length ? 'Confirm the item before picking.' : 'No match. Refresh the Location Master and try again.';
+
+      const add = item => {
+        if (!cernerAccess) return;
+        cernerState.lines.push({ item, quantity, picked: false });
+        cernerState.picking = false;
+        saveCernerState();
+        renderCernerList();
+        results.replaceChildren();
+        status.textContent = 'Item added. Add another or start picking.';
+        event.target.reset();
+        document.getElementById('cernerAddAnother').focus();
+      };
+      if (matches.length === 1) {
+        add(matches[0]);
+        return;
+      }
+      status.textContent = matches.length ? 'Multiple matches. Select the correct item number and brand.'
+        : 'No match. Refresh the Location Master and try again.';
       matches.forEach((item, index) => {
         const card = document.createElement('article');
-        const add = picked => {
-          if (!cernerAccess) return;
-          cernerState.lines.push({ item, quantity, picked });
-          if (picked) rememberCernerPick(item, item.package);
-          saveCernerState();
-          renderCernerList();
-          results.replaceChildren();
-          status.textContent = picked ? 'Item marked picked.' : 'Item added to the picking list.';
-          event.target.reset();
-          document.getElementById('cernerSuffix').focus();
-        };
-        const pick = cernerButton('Mark picked now', () => add(true));
-        pick.className = 'confirm-item-btn';
         renderCernerItemCard(card, item, quantity, 'Pending', 'Match ' + (index + 1) + ' of ' + matches.length,
-          [pick, cernerButton('Add to list', () => add(false))]);
+          [cernerButton('Select item', () => add(item))]);
         results.append(card);
       });
+      results.querySelector('button')?.focus();
     });
 
     document.getElementById('cernerRefresh').addEventListener('click', async () => {
@@ -1689,6 +1725,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       originalMerges = saved.originalMerges || [];
       saveSessionState();
       activateSavedSessionView();
+      if (!pickedByIdentity) showPickedBySetup();
     }
 
     async function resumePersistentSession(identifier) {
@@ -3283,6 +3320,81 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         addButton.disabled = false;
       }
     }
+    function splitStackedPickSlips(sheet) {
+      const range = XLSX.utils.decode_range(sheet['!ref'] || 'A1');
+      const starts = [];
+      const valueAt = (row, column) => String(sheet[XLSX.utils.encode_cell({ r: row, c: column })]?.v ?? '').trim();
+      for (let row = range.s.r + 1; row + 4 <= range.e.r; row++) {
+        if (!/^pick slip number:?$/i.test(valueAt(row, 0))) continue;
+        const headers = Array.from({ length: range.e.c + 1 }, (_, column) => valueAt(row + 4, column).toLowerCase());
+        if (headers.includes('line') && headers.includes('item') && headers.includes('item description')) starts.push(row - 1);
+      }
+      if (starts.length < 2 || starts[0] !== 0) return [];
+      const sections = starts.map((start, index) => ({
+        start, end: (starts[index + 1] ?? (range.e.r + 1)) - 1,
+        cells: { '!cols': sheet['!cols'] || [] }
+      }));
+      for (const address of Object.keys(sheet)) {
+        if (address.startsWith('!')) continue;
+        const cell = XLSX.utils.decode_cell(address);
+        const part = sections.find(section => cell.r >= section.start && cell.r <= section.end);
+        if (part) part.cells[XLSX.utils.encode_cell({ r: cell.r - part.start, c: cell.c })] = sheet[address];
+      }
+      return sections.map(({ start, end, cells }) => {
+        cells['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: end - start, c: range.e.c } });
+        cells['!merges'] = (sheet['!merges'] || []).filter(merge => merge.s.r >= start && merge.e.r <= end)
+          .map(merge => ({ s: { r: merge.s.r - start, c: merge.s.c }, e: { r: merge.e.r - start, c: merge.e.c } }));
+        return cells;
+      });
+    }
+
+    async function saveStackedPickSlips(file, sheets) {
+      const prior = capturePickerImportState();
+      const snapshots = [];
+      const identifiers = new Set();
+      try {
+        for (const sheet of sheets) {
+          resetPickerImportContext();
+          activeImportReportId = 'report-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+          await processAndStart({ file, additional: true, sheet });
+          const key = normalizedSessionKey(sessionId);
+          if (!key || identifiers.has(key) || !pickList.length) {
+            throw new Error('Each combined slip needs a distinct pick slip number in D2 and at least one item.');
+          }
+          identifiers.add(key);
+          snapshots.push(snapshotCurrentSession());
+        }
+      } finally {
+        restorePickerImportState(prior);
+        activeImportReportId = '';
+        if (pickList.length) updateHeaderDisplay();
+        else {
+          document.getElementById('headerTitle').textContent = '🏥 HMC Picking Helper';
+          document.getElementById('headerSubtitle').textContent = 'Move Order & Customer Header Details';
+          setPickSlipDateHeader('');
+        }
+      }
+
+      const pending = [];
+      for (const snapshot of snapshots) {
+        if (!(await loadPersistentSession(snapshot.sessionId))) pending.push(snapshot);
+      }
+      const db = await openHmcSessionDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(HMC_SESSION_STORE, 'readwrite');
+        const sessions = tx.objectStore(HMC_SESSION_STORE);
+        for (const snapshot of pending) sessions.add(snapshot, normalizedSessionKey(snapshot.sessionId));
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => { db.close(); reject(tx.error || new Error('Could not save the split sessions.')); };
+      });
+      await renderSavedSessionsList();
+      const status = document.getElementById('sessionPersistenceStatus');
+      status.textContent = 'Combined pick slip: ' + pending.length + ' separate session(s) saved, ' +
+        (snapshots.length - pending.length) + ' existing session(s) kept. Choose Resume below.';
+      status.style.color = '#167344';
+      document.getElementById('savedSessionsList').scrollIntoView({ block: 'nearest' });
+    }
+
     function processAndStart(options = {}) {
       if (!options.additional) {
         activeImportReportId = 'report-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
@@ -3295,8 +3407,17 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       reader.onload = async function(e) {
         try {
         const data = new Uint8Array(e.target.result);
-        const workbook = XLSX.read(data, { type: 'array', cellDates: false, cellStyles: true, cellNF: true, raw: true });
-        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+        const workbook = options.sheet ? null : XLSX.read(data, { type: 'array', cellDates: false, cellStyles: true, cellNF: true, raw: true });
+        const sheet = options.sheet || workbook.Sheets[workbook.SheetNames[0]];
+        if (!options.sheet) {
+          const sections = splitStackedPickSlips(sheet);
+          if (sections.length) {
+            if (options.additional) throw new Error('This file contains stacked pick slips. Open it from Start Picking to save each slip separately.');
+            await saveStackedPickSlips(file, sections);
+            resolve();
+            return;
+          }
+        }
         pickSlipDate = getPickSlipDateFromSheet(sheet);
 
         const d2Cell = sheet['D2'];
@@ -3377,7 +3498,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         const expIdx = headers.findIndex(h => h.includes('expiry') || h.includes('exp'));
         const uomIdx = headers.findIndex(h => h.includes('uom'));
         const qtyIdx = headers.findIndex(h => h.includes('quantity') || h.includes('qty'));
-        const sourceHtmlLotValues = findRawLotSerialValuesInSourceHtml(e.target.result);
+        const sourceHtmlLotValues = options.sheet ? new Map() : findRawLotSerialValuesInSourceHtml(e.target.result);
 
         pickList = [];
         confirmedPickCount = 0;
@@ -3569,12 +3690,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         }
 
         currentIndex = 0;
-        document.getElementById('pickedByMethod').value = 'name';
-        document.getElementById('pickedByValue').value = '';
-        clearIdentitySignature('pickedSignatureCanvas');
-        updatePickedByMethod();
-        document.getElementById('pickedBySetup').style.display = 'flex';
-        document.getElementById('pickedByValue').focus();
+        showPickedBySetup();
         resolve({ report: reportMetadata, items: pickList.slice() });
         } catch (error) {
           reject(error);
@@ -3583,6 +3699,15 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       reader.onerror = () => reject(reader.error || new Error('Could not read ' + file.name + '.'));
       reader.readAsArrayBuffer(file);
       });
+    }
+
+    function showPickedBySetup() {
+      document.getElementById('pickedByMethod').value = 'name';
+      document.getElementById('pickedByValue').value = '';
+      clearIdentitySignature('pickedSignatureCanvas');
+      updatePickedByMethod();
+      document.getElementById('pickedBySetup').style.display = 'flex';
+      document.getElementById('pickedByValue').focus();
     }
 
     function updatePickedByMethod() {
