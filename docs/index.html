@@ -1059,24 +1059,15 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       return String(value ?? '').trim().toLocaleLowerCase().replace(/\s+/g, ' ');
     }
 
-    function packageConfigKey(code, name, parentLot) {
-      return [code, name, parentLot].map(normalizePackagePart).join('::');
+    function packageConfigKey(code, parentLot) {
+      return JSON.stringify([normalizePackagePart(code), normalizePackagePart(parentLot)]);
     }
 
     function getPackageConfig(item) {
       if (!item) return null;
-      const exactMatch = packagingDb[packageConfigKey(item.code, item.name, item.parentLot)];
-      if (exactMatch) return exactMatch;
-      const requestedCode = normalizePackagePart(item.code);
-      const requestedParentLot = normalizePackagePart(item.parentLot);
-      if (requestedParentLot) {
-        const parentLotMatch = Object.values(packagingDb).find(config =>
-          normalizePackagePart(config.code) === requestedCode &&
-          normalizePackagePart(config.parentLot) === requestedParentLot
-        );
-        if (parentLotMatch) return parentLotMatch;
-      }
-      return packagingDb[item.code] || null;
+      const key = packageConfigKey(item.code, item.parentLot);
+      return packagingDb[key] || Object.values(packagingDb).reverse().find(config =>
+        packageConfigKey(config.code, config.parentLot) === key) || null;
     }
 
     function buildItemSearchCatalog(rows = locationSearchRows) {
@@ -1091,9 +1082,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         if (!code) continue;
         const name = read(row, ['itemdescription', 'description', 'name']);
         const parentLot = read(row, ['parentlotbrand', 'parentlot', 'parentlotnumber', 'brand', 'brandname']);
-        const key = packageConfigKey(code, name, parentLot);
+        const key = packageConfigKey(code, parentLot);
         const record = merged.get(key) || { code, name, parentLot, location: '', uom: '', subinventory: '' };
-        record.name ||= name;
+        if (name) record.name = name;
         record.parentLot ||= parentLot;
         record.location ||= read(row, ['location', 'storelocation', 'binlocation', 'bin', 'locator', 'masterlocationitemlevel']);
         record.uom ||= read(row, ['uom', 'unitofmeasure', 'primaryuom']);
@@ -1101,7 +1092,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         merged.set(key, record);
       }
       for (const config of Object.values(packagingDb || {})) {
-        const key = packageConfigKey(config.code, config.name, config.parentLot);
+        const key = packageConfigKey(config.code, config.parentLot);
         const record = merged.get(key) || { code: config.code, name: config.name || '', parentLot: config.parentLot || '', location: '', uom: '', subinventory: '' };
         record.name ||= config.name || '';
         record.parentLot ||= config.parentLot || '';
@@ -1137,7 +1128,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
     function rememberCernerPick(item, config) {
       if (!config || !cernerAccount) return;
-      cernerState.recent[packageConfigKey(item.code, item.name, item.parentLot)] = { at: Date.now(), config };
+      cernerState.recent[packageConfigKey(item.code, item.parentLot)] = { at: Date.now(), config };
       saveCernerState();
     }
 
@@ -1148,7 +1139,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         if (!seenCodes.has(code)) records.push({ code, location });
       }
       return records.filter(item => String(item.code).endsWith(suffix)).map(item => {
-        const recent = cernerState.recent[packageConfigKey(item.code, item.name, item.parentLot)];
+        const key = packageConfigKey(item.code, item.parentLot);
+        const recent = cernerState.recent[key] || Object.values(cernerState.recent)
+          .filter(entry => entry.config?.code && packageConfigKey(entry.config.code, entry.config.parentLot) === key)
+          .sort((a, b) => b.at - a.at)[0];
         return { ...item, package: recent?.config || item.package || null, lastUsed: recent?.at || 0 };
       }).sort((a, b) => b.lastUsed - a.lastUsed);
     }
@@ -1357,8 +1351,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         const parentLot = String(item.parentLot ?? '').toLocaleLowerCase().replace(/[^a-z0-9]/g, '');
         return queryKey && (code.includes(queryKey) || description.includes(queryKey) || parentLot.includes(queryKey));
       });
-      const suffixKeys = new Set(suffixMatches.map(item => packageConfigKey(item.code, item.name, item.parentLot)));
-      const matches = [...suffixMatches, ...broadMatches.filter(item => !suffixKeys.has(packageConfigKey(item.code, item.name, item.parentLot)))];
+      const suffixKeys = new Set(suffixMatches.map(item => packageConfigKey(item.code, item.parentLot)));
+      const matches = [...suffixMatches, ...broadMatches.filter(item => !suffixKeys.has(packageConfigKey(item.code, item.parentLot)))];
       if (!matches.length) {
         status.textContent = `No items match “${query}”. ${itemSearchCatalog.length ? 'Check the spelling or refresh the shared sheet.' : 'No shared-sheet data is cached on this device yet; connect and refresh the Location Master.'}`;
         results.replaceChildren();
@@ -2259,7 +2253,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         const insertIndex = lastReportItem >= 0 ? lastReportItem + 1 : pickList.length;
         pickList.splice(insertIndex, 0, added);
         if (item.package) {
-          const packageKey = packageConfigKey(added.code, added.name, added.parentLot);
+          const packageKey = packageConfigKey(added.code, added.parentLot);
           packagingDb[packageKey] = { code: added.code, name: added.name, parentLot: added.parentLot,
             packSize: Number(item.package.packSize) || 0, cartonSize: Number(item.package.cartonSize) || 0,
             catchSize: Number(item.package.catchSize) || 0, stripSize: Number(item.package.stripSize) || 1 };
@@ -2605,15 +2599,16 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             catchSize: parseInt(valueAt(row, catchColumn), 10) || 0,
             stripSize: parseInt(valueAt(row, stripColumn), 10) || 1
           };
-          const key = packageConfigKey(code, name, parentLot);
+          const key = packageConfigKey(code, parentLot);
           const previous = packageRows.get(key);
           if (!previous) packageRows.set(key, config);
           else {
+            if (config.name) previous.name = config.name;
             // Repeated source lines can split values across rows; retain populated values.
             ['packSize', 'cartonSize', 'catchSize'].forEach(field => {
               if (config[field] !== '' && config[field] !== 0) previous[field] = config[field];
             });
-            if (config.stripSize !== 1) previous.stripSize = config.stripSize;
+            if (valueAt(row, stripColumn) !== '') previous.stripSize = config.stripSize;
           }
         }
       }
@@ -2692,7 +2687,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       const combinedRecords = [...primary.records, ...(packageTab?.records || [])];
       const configs = new Map();
       [...primary.packageConfigs, ...(packageTab?.packageConfigs || [])].forEach(config => {
-        configs.set(packageConfigKey(config.code, config.name, config.parentLot), config);
+        configs.set(packageConfigKey(config.code, config.parentLot), config);
       });
       return {
         records: combinedRecords,
@@ -2758,9 +2753,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         for (const record of result.records) {
           nextMap[record.code] = filterPreferredLocations(record.location);
         }
-        const nextPackagingDb = { ...packagingDb };
+        const nextPackagingDb = Object.fromEntries(Object.values(packagingDb)
+          .map(config => [packageConfigKey(config.code, config.parentLot), config]));
         for (const config of result.packageConfigs) {
-          nextPackagingDb[packageConfigKey(config.code, config.name, config.parentLot)] = config;
+          nextPackagingDb[packageConfigKey(config.code, config.parentLot)] = config;
         }
         const saved = {
           locationMap: nextMap,
@@ -2904,7 +2900,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
               catchSize: parseInt(r['Catch Size (Pks/Ctch)'] || r['Catch Size'] || r['Catch'] || 0) || 0,
               stripSize: parseInt(r['Strip Size (Units/Strip)'] || r['Strip Size'] || r['Strip'] || 1) || 1
             };
-            packagingDb[parentLot ? packageConfigKey(itemCodeStr, name, parentLot) : itemCodeStr] = config;
+            packagingDb[packageConfigKey(itemCodeStr, parentLot)] = config;
             count++;
           }
         });
@@ -3902,7 +3898,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       const ctchSize = parseInt(document.getElementById('catchSizeInPacks').value) || 0;
       const stpSize = parseInt(document.getElementById('stripSize').value) || 1;
 
-      const configKey = packageConfigKey(item.code, item.name, item.parentLot);
+      const configKey = packageConfigKey(item.code, item.parentLot);
       packagingDb[configKey] = {
         code: item.code,
         name: item.name,
@@ -5355,7 +5351,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       });
       const configsByIdentity = new Map();
       expandedConfigs.forEach(config => {
-        configsByIdentity.set(packageConfigKey(config.code, config.name, config.parentLot), config);
+        configsByIdentity.set(packageConfigKey(config.code, config.parentLot), config);
       });
       const configs = [...configsByIdentity.values()];
       return configs.map(config => ({
@@ -5617,7 +5613,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       const variants = [...new Map(Object.values(packagingDb || {})
         .filter(config => normalizePackagePart(config.code) === code &&
           (!name || !config.name || normalizePackagePart(config.name) === name))
-        .map(config => [packageConfigKey(config.code, config.name, config.parentLot), config])).values()];
+        .map(config => [packageConfigKey(config.code, config.parentLot), config])).values()];
       if (!variants.length) return 'Not provided in report or loaded package master';
       return variants.map(config => {
         const identity = config.parentLot ? 'Parent lot ' + config.parentLot + ' · ' : '';
