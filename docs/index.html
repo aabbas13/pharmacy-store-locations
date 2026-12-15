@@ -201,6 +201,24 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
     .pkg-row-2 { display: flex; gap: 8px; align-items: flex-end; margin-bottom: 12px; }
 
+    #cernerApp { max-width: 720px; margin-inline: auto; }
+    .cerner-heading, .cerner-queue-heading { display:flex; align-items:center; justify-content:space-between; gap:8px 12px; flex-wrap:wrap; }
+    .cerner-heading h2, .cerner-queue-heading h3 { margin:0; }
+    .cerner-heading { margin-bottom:14px; }
+    .cerner-heading button { width:auto; margin:0; font-size:.8rem; }
+    .cerner-queue-heading { border-top:1px solid #e2e8f0; padding-top:12px; margin-top:14px; }
+    .cerner-queue-heading p, #cernerStatus { margin:0; color:#475569; font-size:.85rem; }
+    #cernerStatus:not(:empty) { margin-top:10px; }
+    #cernerNextActions { grid-template-columns:1fr 1fr; align-items:stretch; }
+    #cernerApp .picker-main-actions button { margin:0; min-height:40px; }
+    .cerner-queue-row { border:1px solid #e2e8f0; border-radius:10px; margin-top:8px; overflow:hidden; }
+    .cerner-queue-row summary { position:relative; list-style:none; cursor:pointer; padding:9px 30px 9px 10px; }
+    .cerner-queue-row summary::-webkit-details-marker { display:none; }
+    .cerner-queue-row summary::after { content:'▾'; position:absolute; right:12px; top:10px; }
+    .cerner-queue-row[open] summary::after { content:'▴'; }
+    .cerner-row-title { display:block; font-weight:700; overflow-wrap:anywhere; }
+    .cerner-row-meta { display:block; font-size:.79rem; color:#475569; overflow-wrap:anywhere; }
+    .cerner-queue-row .cerner-item-card { margin:0; padding:10px; border:0; border-top:1px solid #e2e8f0; box-shadow:none; }
     .cerner-lookup-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .cerner-lookup-fields input { width: 100%; font-size: 1rem; }
     .cerner-queue { list-style: none; margin: 0; padding: 0; }
@@ -889,7 +907,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   </div>
 
   <section id="cernerApp" class="card hidden" aria-labelledby="cernerTitle">
-    <h2 id="cernerTitle">Cerner Pick Helper</h2>
+    <div class="cerner-heading">
+      <h2 id="cernerTitle">Cerner Pick Helper</h2>
+      <button type="button" class="secondary" id="cernerRefresh">Refresh Location Master</button>
+    </div>
     <form id="cernerLookup">
       <div class="cerner-lookup-fields">
         <div>
@@ -903,7 +924,6 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       </div>
       <div class="picker-main-actions">
         <button type="submit" class="confirm-item-btn">Find item</button>
-        <button type="button" class="secondary" id="cernerRefresh">Refresh Location Master</button>
       </div>
     </form>
     <p id="cernerStatus" role="status" aria-live="polite"></p>
@@ -912,8 +932,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       <button type="button" class="secondary" id="cernerAddAnother">Add another</button>
       <button type="button" class="confirm-item-btn" id="cernerStartPicking">Start picking</button>
     </div>
-    <h3>Picking list</h3>
-    <p id="cernerListStatus" role="status"></p>
+    <div class="cerner-queue-heading">
+      <h3>Picking list</h3>
+      <p id="cernerListStatus" role="status"></p>
+    </div>
     <ul id="cernerList" class="cerner-queue"></ul>
   </section>
 
@@ -1181,7 +1203,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           <div class="location-title">SHELF LOCATION</div>
           <div class="location-value">${searchText(item.location || 'Location unavailable')}</div>
         </div></div>
-        <strong>Quantity to pick: ${quantity === null ? 'Quantity skipped' : quantity + ' ' + searchText(item.uom || 'units')}</strong>
+        <strong>${quantity === null ? 'Quantity skipped' : 'Quantity to pick: ' + quantity + ' ' + searchText(item.uom || 'units')}</strong>
         <div class="grid-4"${counts.length ? '' : ' hidden'}>${counts.map(({ label, count }) =>
           '<div class="calc-box"><div class="calc-val">' + count +
           '</div><div class="calc-lbl">' + label + '</div></div>').join('')}</div>
@@ -1209,8 +1231,23 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       document.getElementById('cernerListStatus').textContent = cernerState.lines.length
         ? pending + ' pending · ' + (cernerState.lines.length - pending) + ' picked'
         : 'No items added yet.';
+      const nextPending = cernerState.picking ? cernerState.lines.findIndex(line => !line.picked) : -1;
       cernerState.lines.forEach((line, index) => {
         const row = document.createElement('li');
+        const details = document.createElement('details');
+        details.className = 'cerner-queue-row';
+        details.open = index === nextPending;
+        const summary = document.createElement('summary');
+        const title = document.createElement('span');
+        title.className = 'cerner-row-title';
+        title.textContent = line.item.name || String(line.item.code);
+        const meta = document.createElement('span');
+        meta.className = 'cerner-row-meta';
+        meta.textContent = [line.picked ? 'Picked' : 'Pending', line.item.code,
+          String(line.item.location || 'Location unavailable').split(/\r?\n/)[0],
+          line.quantity == null ? 'Qty skipped' : line.quantity + ' ' + (line.item.uom || 'units')].join(' · ');
+        summary.append(title, meta);
+        const card = document.createElement('div');
         const pick = cernerButton(line.picked ? 'Picked' : 'Mark picked', () => {
           if (!cernerAccess) return;
           line.picked = true;
@@ -1225,9 +1262,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           saveCernerState();
           renderCernerList();
         });
-        renderCernerItemCard(row, line.item, line.quantity, line.picked ? 'Picked' : 'Pending',
+        renderCernerItemCard(card, line.item, line.quantity, line.picked ? 'Picked' : 'Pending',
           'Item ' + (index + 1) + ' of ' + cernerState.lines.length,
           line.picked || !cernerState.picking ? [remove] : [pick, remove]);
+        details.append(summary, card);
+        row.append(details);
         list.append(row);
       });
     }
@@ -1254,7 +1293,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       saveCernerState();
       renderCernerList();
       document.getElementById('cernerStatus').textContent = 'Picking list sorted by shelf location.';
-      document.querySelector('#cernerList .confirm-item-btn')?.focus();
+      document.querySelector('#cernerList details[open] .confirm-item-btn')?.focus();
     });
 
     document.getElementById('cernerLookup').addEventListener('submit', event => {
