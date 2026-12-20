@@ -3878,20 +3878,31 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       if (!locations.length) return 'location not set';
       const types = { SH: 'Shelf', CR: 'Cold Room', DR: 'Drawer' };
       const spellPart = part => types[part] || (/^A\d+$/.test(part)
-        ? 'Area ' + Number(part.slice(1)) : spellIdentifierForSpeech(part));
+        ? 'Area ' + Number(part.slice(1))
+        : /^\d+$/.test(part) ? String(Number(part)) : spellIdentifierForSpeech(part));
       return locations.map(location => {
         const parts = location.split(/[.\s-]+/).filter(Boolean);
         const previousParts = previous.split(/[.\s-]+/).filter(Boolean);
         previous = location;
+        const prefix = parts.slice(0, -2);
+        const rowCode = parts.at(-2) || '';
+        const shelfRow = rowCode.match(/^([A-Z])([A-Z])$/);
+        const position = spellPart(parts.at(-1));
+        if (shelfRow && (parts.length === 4 || (parts.length === 2 && !types[rowCode]))) {
+          const samePrefix = parts.length === previousParts.length &&
+            prefix.every((part, index) => part === previousParts[index]);
+          const sameRow = samePrefix && previousParts.at(-2)?.[0] === shelfRow[1];
+          const prefixDifference = samePrefix ? prefix.length :
+            Math.max(0, prefix.findIndex((part, index) => part !== previousParts[index]));
+          return [
+            ...prefix.slice(prefixDifference).map(spellPart),
+            ...(!sameRow ? [shelfRow[1]] : []),
+            position,
+            shelfRow[2]
+          ].join(' ');
+        }
         const difference = parts.findIndex((part, index) => part !== previousParts[index]);
-        const skip = Math.max(0, difference);
-        if (parts.length !== 4 || skip >= 2) return parts.slice(skip).map(spellPart).join('. ');
-        const shelfRow = parts[2].match(/^([A-Z])([A-Z])$/);
-        const position = spellPart(parts[3]);
-        const details = shelfRow
-          ? [shelfRow[1], position, shelfRow[2]]
-          : [position, spellPart(parts[2])];
-        return [...parts.slice(skip, 2).map(spellPart), ...details].join('. ');
+        return parts.slice(Math.max(0, difference)).map(spellPart).join(' ');
       }).join('. Next location. ');
     }
 
