@@ -602,6 +602,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     </div>
     <div class="item-name" id="itemNameDisplay">--</div>
 
+    <button type="button" id="pickerUseShelf" class="secondary hidden" onclick="deferPickerItemToShelf()">Use SH instead</button>
+
     <details id="locationStageDetails" class="picker-secondary-details" open>
       <summary>📍 Step 1 · Location</summary>
       <div class="location-box" id="locationBox">
@@ -610,7 +612,6 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           <div class="location-value" id="locDisplay">--</div>
         </div>
         <button class="btn-edit-loc" onclick="openLocationEditModal()">✏️ Edit</button>
-        <button type="button" id="pickerUseShelf" class="secondary hidden" onclick="deferPickerItemToShelf()">Use SH instead</button>
       </div>
       <div style="display:flex;gap:8px;">
         <button type="button" class="secondary" onclick="speakCurrentLocation()" style="flex:1;">🔊 Read location</button>
