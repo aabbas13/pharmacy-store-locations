@@ -3889,6 +3889,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         const rowCode = parts.at(-2) || '';
         const shelfRow = rowCode.match(/^([A-Z])([A-Z])$/);
         const position = spellPart(parts.at(-1));
+        const shortShelfCode = parts.length === 2 && !types[rowCode];
+        const drawerOrShelf = parts.length === 4 && /^(DR|SH)$/.test(parts[1]);
+        if (shelfRow && /^\d+$/.test(parts.at(-1)) && (shortShelfCode || drawerOrShelf)) {
+          return position + ', ' + shelfRow[2];
+        }
         if (shelfRow && (parts.length === 4 || (parts.length === 2 && !types[rowCode]))) {
           const samePrefix = parts.length === previousParts.length &&
             prefix.every((part, index) => part === previousParts[index]);
@@ -4391,7 +4396,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       }
       if (voicePhraseMatches('readItem', phrase)) {
         const item = pickList[currentIndex];
-        speakVoiceResponse(`Item ${item.code}. ${item.name}. Location. ${describeLocationForSpeech(item.location || '')}. Lot number. ${spellIdentifierForSpeech(item.lot || 'not set')}. Expiry ${item.expiry}.`);
+        speakVoiceResponse(`Item ${item.code}. ${item.name}. Location. ${describeLocationForSpeech(effectivePickerLocation(item))}. Lot number. ${spellIdentifierForSpeech(item.lot || 'not set')}. Expiry ${item.expiry}.`);
         return;
       }
 
