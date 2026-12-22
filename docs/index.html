@@ -643,6 +643,14 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
     <details id="packageDetails" class="picker-secondary-details hidden">
       <summary>📦 Step 3 · Quantity and packaging details</summary>
+      <div id="packageReviewPanel" class="calc-box" hidden>
+        <strong id="packageReviewLabel"></strong>
+        <div id="packageReviewValue" class="calc-val" aria-live="polite"></div>
+        <div class="picker-main-actions">
+          <button type="button" class="confirm-item-btn" onclick="advancePackageReview()">Confirm size</button>
+          <button type="button" class="secondary" onclick="advancePackageReview(true)">Skip package review</button>
+        </div>
+      </div>
       <details id="packageSetupDetails">
         <summary>Package sizes and identity</summary>
       <details id="packageIdentityDetails">
@@ -676,6 +684,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         </div>
       </div>
       </details>
+      <div id="packageReviewOutcome" role="status"></div>
+      <div id="packagePickControls">
       <label><input type="checkbox" id="skipCatches"> Catches unavailable · use packs instead</label>
       <details id="packageAdjustmentDetails">
         <summary>Adjust package counts</summary>
@@ -692,6 +702,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         <div class="calc-box"><div class="calc-val" id="resCatches">0</div><div class="calc-lbl">Catches</div></div>
         <div class="calc-box"><div class="calc-val" id="resPacks">0</div><div class="calc-lbl">Packs</div></div>
         <div class="calc-box"><div class="calc-val" id="resStrips">0</div><div class="calc-lbl">Strips</div></div>
+      </div>
       </div>
     </details>
 
@@ -770,7 +781,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
   <!-- Bottom Navigation & Exports -->
   <div id="navGroup" class="hidden">
-    <button class="export-btn" onclick="openFinalReportSortModal()">📥 Export Confirmed Pick Slip Excel</button>
+    <button class="export-btn" onclick="openFinalReportSortModal()">📥 Export Confirmed Pick Slip</button>
     <button class="export-loc-btn" onclick="exportLocationDatabaseExcel()">📍 Export Updated Location File</button>
     <button class="export-pkg-btn" onclick="exportUnifiedMasterExcel()">📍📦 Export Unified Location &amp; Package Master</button>
     <section class="card" style="margin-top:10px; border:1px solid #c7d2fe; background:#f8faff;">
@@ -802,6 +813,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     <div class="modal-content" style="max-width: 430px;">
       <h3 style="margin-bottom: 8px; font-size: 1.15rem; color: var(--primary);">📄 Final Report Sorting</h3>
       <p style="margin: 0 0 16px; color: var(--muted); font-size: 0.9rem;">Choose how the confirmation report should be ordered before it is generated.</p>
+      <label for="finalReportFormat">Report format</label>
+      <select id="finalReportFormat">
+        <option value="excel">Excel (.xlsx)</option>
+        <option value="pdf">PDF (print or save)</option>
+      </select>
       <div style="display:flex; flex-direction:column; gap:10px;">
         <button class="start-btn" style="margin:0;" onclick="generateFinalReport('location')">📍 Sort by Locations</button>
         <button class="secondary" style="width:100%; padding:12px;" onclick="generateFinalReport('line')">🔢 Sort by Line Number</button>
@@ -3889,23 +3905,14 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         const rowCode = parts.at(-2) || '';
         const shelfRow = rowCode.match(/^([A-Z])([A-Z])$/);
         const position = spellPart(parts.at(-1));
-        const shortShelfCode = parts.length === 2 && !types[rowCode];
-        const drawerOrShelf = parts.length === 4 && /^(DR|SH)$/.test(parts[1]);
-        if (shelfRow && /^\d+$/.test(parts.at(-1)) && (shortShelfCode || drawerOrShelf)) {
-          return position + ', ' + shelfRow[2];
-        }
         if (shelfRow && (parts.length === 4 || (parts.length === 2 && !types[rowCode]))) {
-          const samePrefix = parts.length === previousParts.length &&
-            prefix.every((part, index) => part === previousParts[index]);
-          const sameRow = samePrefix && previousParts.at(-2)?.[0] === shelfRow[1];
-          const prefixDifference = samePrefix ? prefix.length :
-            Math.max(0, prefix.findIndex((part, index) => part !== previousParts[index]));
-          return [
-            ...prefix.slice(prefixDifference).map(spellPart),
-            ...(!sameRow ? [shelfRow[1]] : []),
-            position,
-            shelfRow[2]
-          ].join(' ');
+          const spokenPrefix = [...prefix, shelfRow[1]];
+          const previousPrefix = [...previousParts.slice(0, -2), previousParts.at(-2)?.[0]];
+          const firstChange = parts.length === previousParts.length
+            ? spokenPrefix.findIndex((part, index) => part !== previousPrefix[index])
+            : 0;
+          const remainingPrefix = firstChange < 0 ? [] : spokenPrefix.slice(firstChange);
+          return [...remainingPrefix.map(spellPart), position, shelfRow[2]].join(', ');
         }
         const difference = parts.findIndex((part, index) => part !== previousParts[index]);
         return parts.slice(Math.max(0, difference)).map(spellPart).join(' ');
@@ -3955,6 +3962,45 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       renderSummaryTable();
     }
 
+    const packageReviewSteps = [
+      ['packSize', 'Pack size', 'units per pack'],
+      ['cartonSizeInPacks', 'Carton size', 'packs per carton'],
+      ['catchSizeInPacks', 'Catch size', 'packs per catch'],
+      ['stripSize', 'Strip size', 'units per strip']
+    ];
+
+    function renderPackageReview(item) {
+      const index = item.packageReviewStep || 0;
+      const active = item.lotConfirmed && !item.itemPicked &&
+        !item.packageReviewSkipped && index < packageReviewSteps.length;
+      document.getElementById('packageReviewPanel').hidden = !active;
+      document.getElementById('packagePickControls').hidden = active;
+      document.getElementById('confirmItemBtn').disabled = !item.lotConfirmed || active;
+      document.getElementById('packageReviewOutcome').textContent = active ? '' :
+        item.packageReviewSkipped ? 'Package review skipped' :
+        index >= packageReviewSteps.length ? 'Package sizes checked' : '';
+      if (!active) return;
+      const [id, label, unit] = packageReviewSteps[index];
+      const value = document.getElementById(id).value;
+      document.getElementById('packageReviewLabel').textContent =
+        (index + 1) + ' of ' + packageReviewSteps.length + ' · ' + label;
+      document.getElementById('packageReviewValue').textContent = value ? value + ' ' + unit : 'No size set';
+    }
+
+    function advancePackageReview(skip = false) {
+      const item = pickList[currentIndex];
+      if (!item?.lotConfirmed || item.itemPicked || item.packageReviewSkipped ||
+          (item.packageReviewStep || 0) >= packageReviewSteps.length) return;
+      if (skip) item.packageReviewSkipped = true;
+      else item.packageReviewStep = (item.packageReviewStep || 0) + 1;
+      renderPackageReview(item);
+      if (document.getElementById('packageReviewPanel').hidden) {
+        document.getElementById('packageSetupDetails').open = false;
+        document.getElementById('confirmItemBtn').focus();
+      }
+      saveSessionState();
+    }
+
     function updateLotUIState() {
       const item = pickList[currentIndex];
       const btn = document.getElementById('lotConfirmBtn');
@@ -3986,15 +4032,14 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         btn.innerText = "✅ Lot & Exp Confirmed";
         btn.classList.add('confirmed');
         inputs.forEach(id => document.getElementById(id).disabled = false);
-        document.getElementById('confirmItemBtn').disabled = false;
         document.getElementById('savePkgBtn').disabled = false;
       } else {
         btn.innerText = "⚠️ Check & Confirm Lot First";
         btn.classList.remove('confirmed');
         inputs.forEach(id => document.getElementById(id).disabled = true);
-        document.getElementById('confirmItemBtn').disabled = true;
         document.getElementById('savePkgBtn').disabled = true;
       }
+      renderPackageReview(item);
       updatePackageQuantityControlStates();
     }
 
@@ -4080,7 +4125,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
     function confirmFullPicked() {
       const item = pickList[currentIndex];
-      if (!item) return;
+      if (!item?.lotConfirmed) return;
+      if (document.getElementById('confirmItemBtn').disabled) {
+        document.getElementById('packageDetails').open = true;
+        document.getElementById('packageReviewPanel').scrollIntoView({ block: 'nearest' });
+        return;
+      }
       document.getElementById('pickConfirmCode').textContent = item.code || '—';
       document.getElementById('pickConfirmName').textContent = item.name || '—';
       document.getElementById('pickConfirmLocation').textContent = effectivePickerLocation(item) || 'Not set';
@@ -4764,8 +4814,15 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     ['packSize', 'cartonSizeInPacks', 'catchSizeInPacks', 'stripSize'].forEach(id => {
       document.getElementById(id).addEventListener('input', () => {
         if (pickList.length > 0) {
+          const item = pickList[currentIndex];
+          if (!item.itemPicked) {
+            item.packageReviewStep = 0;
+            item.packageReviewSkipped = false;
+            saveSessionState();
+          }
+          renderPackageReview(item);
           updatePackageQuantityControlStates();
-          calculateLogicalBreakdown(pickList[currentIndex].finalPickedQty);
+          calculateLogicalBreakdown(item.finalPickedQty);
         }
       });
     });
@@ -4839,7 +4896,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       saveSessionState();
       renderCurrentItem();
       renderSummaryTable();
-      await exportUpdatedExcel();
+      if (document.getElementById('finalReportFormat').value === 'pdf') exportFinalReportPdf();
+      else await exportUpdatedExcel();
       closeFinalReportSortModal();
       } catch (error) {
         console.error('Final confirmation report export failed:', error);
@@ -4851,6 +4909,54 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         });
       }
     }
+
+    function exportFinalReportPdf() {
+  const reports = reportMetadataList.length ? reportMetadataList : [{ id: '', moveOrderNum, customerName, pickSlipDate }];
+  const sections = reports.map((report, index) => {
+const lines = pickList.filter(item => !report.id || item.reportId === report.id || (index === 0 && !item.reportId));
+if (!lines.length) return '';
+const rows = lines.map(item => {
+  const values = [item.line, item.code, item.name, effectivePickerLocation(item), item.lot, item.expiry,
+    item.uom, item.requestedQty, item.finalPickedQty, item.itemPicked ? 'Picked' : 'Pending', getItemReportComment(item)];
+  return '<tr>' + values.map(value => '<td>' + searchText(value) + '</td>').join('') + '</tr>';
+}).join('');
+const heading = report.sessionId ? 'Pick slip ' + report.sessionId : 'Confirmed pick slip';
+const footer = (report.irFooterRow || irFooterRow || []).slice(0, 4).filter(Boolean);
+return `<section>
+  <h1>${searchText(heading)}</h1>
+  <p>${[report.moveOrderNum && 'Move order ' + report.moveOrderNum, report.customerName, report.pickSlipDate]
+    .filter(Boolean).map(searchText).join(' · ')}</p>
+  <table><thead><tr>${['Line', 'Item', 'Description', 'Location', 'Lot / Serial', 'Expiry', 'UOM',
+    'Requested', 'Final Qty', 'Status', 'Remarks'].map(label => '<th scope="col">' + label + '</th>').join('')}
+  </tr></thead><tbody>${rows}</tbody></table>
+  ${pickedByIdentity?.display ? '<p>Picked by ' + searchText(pickedByIdentity.display) + '</p>' : ''}
+  ${footer.length ? '<footer>' + footer.map(searchText).join(' · ') + '</footer>' : ''}
+</section>`;
+  }).join('');
+  if (!sections) throw new Error('No report rows were available to export.');
+  const preview = window.open('', '_blank');
+  if (!preview) throw new Error('Allow pop-ups for PickHelper to open the PDF print preview.');
+  preview.opener = null;
+  preview.document.write(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Confirmed Pick Slip</title>
+<style>
+  @page { size: A4 landscape; margin: 12mm; }
+  body { font: 12px Arial, sans-serif; color: #172554; margin: 18px; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  table { width: 100%; border-collapse: collapse; table-layout: auto; }
+  th, td { border: 1px solid #a6b1c2; padding: 5px; vertical-align: top; overflow-wrap: anywhere; white-space: pre-line; }
+  th { background: #e8eef7; text-align: left; }
+  thead { display: table-header-group; }
+  tr { break-inside: avoid; }
+  section + section { margin-top: 22px; }
+  footer { margin-top: 8px; }
+  button { margin-bottom: 16px; padding: 8px 12px; }
+  @media print { body { margin: 0; } button { display: none; } section + section { break-before: page; } }
+</style><body><button type="button" id="printReport">Print or save as PDF</button>${sections}</body></html>`);
+  preview.document.close();
+  preview.document.getElementById('printReport').addEventListener('click', () => preview.print());
+  preview.focus();
+  preview.print();
+}
 
     // Export 1: Final Confirmed Pick Slip Excel Export using ExcelJS with Precise Alignments and Uploaded File Widths
     async function exportUpdatedExcel() {
