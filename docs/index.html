@@ -4918,7 +4918,9 @@ if (!lines.length) return '';
 const rows = lines.map(item => {
   const values = [item.line, item.code, item.name, effectivePickerLocation(item), item.lot, item.expiry,
     item.uom, item.requestedQty, item.finalPickedQty, item.itemPicked ? 'Picked' : 'Pending', getItemReportComment(item)];
-  return '<tr>' + values.map(value => '<td>' + searchText(value) + '</td>').join('') + '</tr>';
+  const highlight = !item.itemPicked ? 'unpicked' : isFridgeLocation(item) ? 'cold-room' :
+    isGenericItem(item) ? 'generic' : '';
+  return '<tr class="' + highlight + '">' + values.map(value => '<td>' + searchText(value) + '</td>').join('') + '</tr>';
 }).join('');
 const heading = report.sessionId ? 'Pick slip ' + report.sessionId : 'Confirmed pick slip';
 const footer = (report.irFooterRow || irFooterRow || []).slice(0, 4).filter(Boolean);
@@ -4945,6 +4947,10 @@ return `<section>
   table { width: 100%; border-collapse: collapse; table-layout: auto; }
   th, td { border: 1px solid #a6b1c2; padding: 5px; vertical-align: top; overflow-wrap: anywhere; white-space: pre-line; }
   th { background: #e8eef7; text-align: left; }
+  .cold-room > td { background: #e3f2fd; }
+  .generic > td { background: #fff0dc; }
+  .unpicked > td { background: #f0f1f3; }
+  tbody td { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   thead { display: table-header-group; }
   tr { break-inside: avoid; }
   section + section { margin-top: 22px; }
