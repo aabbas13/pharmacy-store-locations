@@ -12,6 +12,7 @@
   <title>HMC Offline Picking Helper & Pick Slip Processor - IR Footer OFFLINE FIX</title>
   <!-- ExcelJS CDN for style-enabled XLSX exports -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.2/jspdf.umd.min.js"></script>
   <!-- JSZip is used to enforce the Excel footer directly in worksheet XML. -->
   <!-- JSZip embedded locally so footer XML patching works even when the PC/browser is offline. -->
 <script>
@@ -167,6 +168,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     }
     #pickerCard.package-focus #packageDetails { border-color: var(--primary); }
     #pickerCard.package-focus #packageDetails > summary { color: var(--primary); }
+    #packageReviewValues { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     #packageDetails > details { margin-top: 8px; }
     #packageDetails > details[open] > summary { margin-bottom: 8px; }
     .pick-confirm-modal { position: fixed; inset: 0; z-index: 3000; display: none; overflow-y: auto; padding: 12px; background: rgba(15,23,42,.72); }
@@ -644,10 +646,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     <details id="packageDetails" class="picker-secondary-details hidden">
       <summary>📦 Step 3 · Quantity and packaging details</summary>
       <div id="packageReviewPanel" class="calc-box" hidden>
-        <strong id="packageReviewLabel"></strong>
-        <div id="packageReviewValue" class="calc-val" aria-live="polite"></div>
+        <strong>Review package sizes</strong>
+        <div id="packageReviewValues" class="grid-4" aria-live="polite"></div>
         <div class="picker-main-actions">
-          <button type="button" class="confirm-item-btn" onclick="advancePackageReview()">Confirm size</button>
+          <button type="button" class="confirm-item-btn" onclick="advancePackageReview()">Confirm all sizes</button>
           <button type="button" class="secondary" onclick="advancePackageReview(true)">Skip package review</button>
         </div>
       </div>
@@ -816,7 +818,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       <label for="finalReportFormat">Report format</label>
       <select id="finalReportFormat">
         <option value="excel">Excel (.xlsx)</option>
-        <option value="pdf">PDF (print or save)</option>
+        <option value="pdf">PDF (.pdf)</option>
       </select>
       <div style="display:flex; flex-direction:column; gap:10px;">
         <button class="start-btn" style="margin:0;" onclick="generateFinalReport('location')">📍 Sort by Locations</button>
@@ -3980,11 +3982,19 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         item.packageReviewSkipped ? 'Package review skipped' :
         index >= packageReviewSteps.length ? 'Package sizes checked' : '';
       if (!active) return;
-      const [id, label, unit] = packageReviewSteps[index];
-      const value = document.getElementById(id).value;
-      document.getElementById('packageReviewLabel').textContent =
-        (index + 1) + ' of ' + packageReviewSteps.length + ' · ' + label;
-      document.getElementById('packageReviewValue').textContent = value ? value + ' ' + unit : 'No size set';
+      const sizes = packageReviewSteps.map(([id, label, unit]) => {
+        const size = document.createElement('div');
+        size.className = 'calc-box';
+        const title = document.createElement('strong');
+        title.textContent = label;
+        const value = document.createElement('div');
+        value.className = 'calc-lbl';
+        const input = document.getElementById(id).value;
+        value.textContent = input ? input + ' ' + unit : 'No size set';
+        size.append(title, value);
+        return size;
+      });
+      document.getElementById('packageReviewValues').replaceChildren(...sizes);
     }
 
     function advancePackageReview(skip = false) {
@@ -3992,7 +4002,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       if (!item?.lotConfirmed || item.itemPicked || item.packageReviewSkipped ||
           (item.packageReviewStep || 0) >= packageReviewSteps.length) return;
       if (skip) item.packageReviewSkipped = true;
-      else item.packageReviewStep = (item.packageReviewStep || 0) + 1;
+      else item.packageReviewStep = packageReviewSteps.length;
       renderPackageReview(item);
       if (document.getElementById('packageReviewPanel').hidden) {
         document.getElementById('packageSetupDetails').open = false;
@@ -4896,8 +4906,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       saveSessionState();
       renderCurrentItem();
       renderSummaryTable();
-      if (document.getElementById('finalReportFormat').value === 'pdf') exportFinalReportPdf();
-      else await exportUpdatedExcel();
+      await exportUpdatedExcel(document.getElementById('finalReportFormat').value);
       closeFinalReportSortModal();
       } catch (error) {
         console.error('Final confirmation report export failed:', error);
@@ -4910,65 +4919,117 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       }
     }
 
-    function exportFinalReportPdf() {
-  const reports = reportMetadataList.length ? reportMetadataList : [{ id: '', moveOrderNum, customerName, pickSlipDate }];
-  const sections = reports.map((report, index) => {
-const lines = pickList.filter(item => !report.id || item.reportId === report.id || (index === 0 && !item.reportId));
-if (!lines.length) return '';
-const rows = lines.map(item => {
-  const values = [item.line, item.code, item.name, effectivePickerLocation(item), item.lot, item.expiry,
-    item.uom, item.requestedQty, item.finalPickedQty, item.itemPicked ? 'Picked' : 'Pending', getItemReportComment(item)];
-  const highlight = !item.itemPicked ? 'unpicked' : isFridgeLocation(item) ? 'cold-room' :
-    isGenericItem(item) ? 'generic' : '';
-  return '<tr class="' + highlight + '">' + values.map(value => '<td>' + searchText(value) + '</td>').join('') + '</tr>';
-}).join('');
-const heading = report.sessionId ? 'Pick slip ' + report.sessionId : 'Confirmed pick slip';
-const footer = (report.irFooterRow || irFooterRow || []).slice(0, 4).filter(Boolean);
-return `<section>
-  <h1>${searchText(heading)}</h1>
-  <p>${[report.moveOrderNum && 'Move order ' + report.moveOrderNum, report.customerName, report.pickSlipDate]
-    .filter(Boolean).map(searchText).join(' · ')}</p>
-  <table><thead><tr>${['Line', 'Item', 'Description', 'Location', 'Lot / Serial', 'Expiry', 'UOM',
-    'Requested', 'Final Qty', 'Status', 'Remarks'].map(label => '<th scope="col">' + label + '</th>').join('')}
-  </tr></thead><tbody>${rows}</tbody></table>
-  ${pickedByIdentity?.display ? '<p>Picked by ' + searchText(pickedByIdentity.display) + '</p>' : ''}
-  ${footer.length ? '<footer>' + footer.map(searchText).join(' · ') + '</footer>' : ''}
-</section>`;
-  }).join('');
-  if (!sections) throw new Error('No report rows were available to export.');
-  const preview = window.open('', '_blank');
-  if (!preview) throw new Error('Allow pop-ups for PickHelper to open the PDF print preview.');
-  preview.opener = null;
-  preview.document.write(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Confirmed Pick Slip</title>
-<style>
-  @page { size: A4 landscape; margin: 12mm; }
-  body { font: 12px Arial, sans-serif; color: #172554; margin: 18px; }
-  h1 { font-size: 20px; margin: 0 0 6px; }
-  table { width: 100%; border-collapse: collapse; table-layout: auto; }
-  th, td { border: 1px solid #a6b1c2; padding: 5px; vertical-align: top; overflow-wrap: anywhere; white-space: pre-line; }
-  th { background: #e8eef7; text-align: left; }
-  .cold-room > td { background: #e3f2fd; }
-  .generic > td { background: #fff0dc; }
-  .unpicked > td { background: #f0f1f3; }
-  tbody td { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-  thead { display: table-header-group; }
-  tr { break-inside: avoid; }
-  section + section { margin-top: 22px; }
-  footer { margin-top: 8px; }
-  button { margin-bottom: 16px; padding: 8px 12px; }
-  @media print { body { margin: 0; } button { display: none; } section + section { break-before: page; } }
-</style><body><button type="button" id="printReport">Print or save as PDF</button>${sections}</body></html>`);
-  preview.document.close();
-  preview.document.getElementById('printReport').addEventListener('click', () => preview.print());
-  preview.focus();
-  preview.print();
-}
+    function downloadFinalReportPdf(workbook, filename) {
+      const Pdf = window.jspdf?.jsPDF;
+      if (!Pdf) throw new Error('The PDF component did not load. Refresh online and try again.');
+      const pdf = new Pdf({ orientation: 'landscape', format: 'a4', unit: 'pt' });
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
+      const pageFooters = [];
+      const rgb = (color, fallback) => {
+        const hex = color?.argb?.slice(-6);
+        return hex && /^[\da-f]{6}$/i.test(hex)
+          ? [0, 2, 4].map(index => parseInt(hex.slice(index, index + 2), 16)) : fallback;
+      };
+
+      for (const sheet of workbook.worksheets) {
+        const margins = sheet.pageSetup.margins;
+        const left = margins.left * 72;
+        const top = margins.top * 72;
+        const right = pageWidth - margins.right * 72;
+        const bottom = pageHeight - margins.bottom * 72;
+        const widths = Array.from({ length: 10 }, (_, index) => sheet.getColumn(index + 1).width || 10);
+        const scale = (right - left) / (widths.reduce((total, width) => total + width, 0) * 5.25);
+        const columns = [left];
+        widths.forEach(width => columns.push(columns.at(-1) + width * 5.25 * scale));
+        const rowHeight = row => (sheet.getRow(row).height || 15) * scale;
+        const merged = new Map((sheet.model.merges || []).map(range => {
+          const [first, last] = range.split(':');
+          return [first, sheet.getCell(last)];
+        }));
+        const images = new Map(sheet.getImages().map(image => [image.range.tl.nativeRow + 1, image]));
+        let y = top;
+
+        const drawRow = rowNumber => {
+          const row = sheet.getRow(rowNumber);
+          const height = rowHeight(rowNumber);
+          for (let col = 1; col <= widths.length; col++) {
+            const cell = row.getCell(col);
+            if (cell.isMerged && cell.master.address !== cell.address) continue;
+            const mergedEnd = merged.get(cell.address);
+            const x = columns[col - 1];
+            const width = columns[Math.min(mergedEnd?.col || col, widths.length)] - x;
+            let cellHeight = height;
+            for (let next = rowNumber + 1; next <= (mergedEnd?.row || rowNumber); next++) cellHeight += rowHeight(next);
+            const fill = row.reportPdfColor || rgb(cell.fill?.fgColor, [255, 255, 255]);
+            pdf.setFillColor(...fill);
+            pdf.setDrawColor(166, 177, 194);
+            pdf.setLineWidth(0.35);
+            pdf.rect(x, y, width, cellHeight, 'FD');
+
+            let fontSize = (cell.font?.size || 10) * scale;
+            pdf.setFont('helvetica', cell.font?.bold ? 'bold' : 'normal');
+            pdf.setFontSize(fontSize);
+            pdf.setTextColor(...rgb(cell.font?.color, [0, 0, 0]));
+            const text = cell.text.replace(/✓/g, ' [Picked]');
+            if (!text) continue;
+            const align = ['left', 'center', 'right'].includes(cell.alignment?.horizontal)
+              ? cell.alignment.horizontal : 'left';
+            let lines = pdf.splitTextToSize(text, width - 6);
+          while (lines.length * fontSize * 1.15 > cellHeight && fontSize > 4) {
+            fontSize *= 0.9;
+            pdf.setFontSize(fontSize);
+            lines = pdf.splitTextToSize(text, width - 6);
+          }
+            const lineHeight = fontSize * 1.15;
+            const textX = align === 'right' ? x + width - 3 : align === 'center' ? x + width / 2 : x + 3;
+            pdf.text(lines, textX, y + Math.max(fontSize, (cellHeight - lines.length * lineHeight) / 2 + fontSize),
+              { align, lineHeightFactor: 1.15 });
+          }
+          const image = images.get(rowNumber);
+          const signature = image && workbook.getImage(image.imageId);
+          if (signature?.base64) {
+            const col = image.range.tl.nativeCol;
+            pdf.addImage(signature.base64, 'PNG', columns[col], y + 2,
+              image.range.ext.width * 0.75 * scale, image.range.ext.height * 0.75 * scale);
+          }
+          y += height;
+        };
+
+        const startPage = () => {
+          if (pageFooters.length) pdf.addPage();
+          pageFooters.push({ left, right, fields: (sheet.__hmcFooterCode || '').split('&R')[0]
+            .replace(/^&L/, '').split(/ {5,}/) });
+          y = top;
+          for (let row = 1; row <= Math.min(6, sheet.rowCount); row++) drawRow(row);
+        };
+
+        startPage();
+        for (let row = 7; row <= sheet.rowCount; row++) {
+          if (y + rowHeight(row) > bottom) startPage();
+          drawRow(row);
+        }
+      }
+      pageFooters.forEach(({ left, right, fields }, index) => {
+        pdf.setPage(index + 1);
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(8);
+        pdf.setTextColor(0, 0, 0);
+        const y = pageHeight - 24;
+        const width = (right - left - 76) / 3;
+        fields.slice(0, 3).forEach((field, column) => {
+          if (field) pdf.text(pdf.splitTextToSize(field, width - 5), left + column * width, y);
+        });
+        pdf.text(`Page ${index + 1} of ${pageFooters.length}`, right, y, { align: 'right' });
+      });
+      pdf.save(filename);
+    }
 
     // Export 1: Final Confirmed Pick Slip Excel Export using ExcelJS with Precise Alignments and Uploaded File Widths
-    async function exportUpdatedExcel() {
+    async function exportUpdatedExcel(format = 'excel') {
       if (!pickList.length) return;
       if (typeof ExcelJS === 'undefined') throw new Error('The Excel report component did not load. Check the internet connection, refresh the picker, and try again.');
-      if (typeof JSZip === 'undefined') throw new Error('Embedded JSZip failed to load; print headers and footers cannot be safely generated.');
+      if (format === 'excel' && typeof JSZip === 'undefined') throw new Error('Embedded JSZip failed to load; print headers and footers cannot be safely generated.');
 
       const workbook = new ExcelJS.Workbook();
       const savedState = capturePickerImportState();
@@ -5153,6 +5214,10 @@ return `<section>
           qtyRevisedVal,
           remarks
         ]);
+
+        if (isPending) row.reportPdfColor = [240, 241, 243];
+        else if (isFridgeLocation(item)) row.reportPdfColor = [227, 242, 253];
+        else if (isGeneric) row.reportPdfColor = [255, 240, 220];
 
         // Keep Lot/Serial as text in the generated workbook so leading zeroes
         // are preserved (for example, 001234 remains 001234).
@@ -5479,6 +5544,10 @@ return `<section>
         ? String(reports[0].customerName || 'UNKNOWN_CUSTOMER').replace(/[/\\?%*:|"<>]/g, '-')
         : `${reports.length}_Pick_Slips`;
       const filename = `PK_${safeMo}_${safeCust}_${timestamp}.xlsx`;
+      if (format === 'pdf') {
+        downloadFinalReportPdf(workbook, filename.replace(/\.xlsx$/, '.pdf'));
+        return;
+      }
       let buffer = await workbook.xlsx.writeBuffer();
 
       // Each pick slip is a separate worksheet, so its print-title rows and
