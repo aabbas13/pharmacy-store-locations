@@ -228,6 +228,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     .cerner-row-title { display:block; font-weight:700; overflow-wrap:anywhere; }
     .cerner-row-meta { display:block; font-size:.79rem; color:#475569; overflow-wrap:anywhere; }
     .cerner-queue-row .cerner-item-card { margin:0; padding:10px; border:0; border-top:1px solid #e2e8f0; box-shadow:none; }
+    .cerner-tools { margin: 0 0 14px; }
+    .cerner-stage { margin-top: 10px; }
+    .cerner-stage h4 { margin: 0 0 8px; }
+    .cerner-stage .cerner-lookup-fields { margin-bottom: 10px; }
+    .cerner-item-card.cerner-checking > .grid-4,
+    .cerner-item-card.cerner-checking > small { display: none; }
     .cerner-lookup-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .cerner-lookup-fields input { width: 100%; font-size: 1rem; }
     .cerner-queue { list-style: none; margin: 0; padding: 0; }
@@ -950,6 +956,14 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       <h2 id="cernerTitle">Cerner Pick Helper</h2>
       <button type="button" class="secondary" id="cernerRefresh">Refresh Location Master</button>
     </div>
+    <details class="cerner-tools picker-secondary-details">
+      <summary>Session and master tools</summary>
+      <div class="picker-main-actions">
+        <button type="button" class="secondary" onclick="newCernerSession()">New Session</button>
+        <button type="button" class="secondary" onclick="mergeLocationPackageMasterToSheet('cerner')">Update master through Google Script</button>
+      </div>
+      <small id="cernerMergeStatus" role="status"></small>
+    </details>
     <form id="cernerLookup">
       <div class="cerner-lookup-fields">
         <div>
@@ -1261,6 +1275,106 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       return button;
     }
 
+    function newCernerSession() {
+      if (!cernerAccess) return;
+      if (cernerState.lines.some(line => !line.picked) &&
+          !confirm('Start a new Cerner session and clear this pending list?')) return;
+      cernerState.lines = [];
+      cernerState.picking = false;
+      saveCernerState();
+      document.getElementById('cernerLookup').reset();
+      document.getElementById('cernerResults').replaceChildren();
+      document.getElementById('cernerStatus').textContent = 'New session started.';
+      renderCernerList();
+      document.getElementById('cernerSuffix').focus();
+    }
+
+    function renderCernerPickStage(card, line) {
+      const panel = document.createElement('section');
+      panel.className = 'cerner-stage';
+      const title = document.createElement('h4');
+      panel.append(title);
+      const finishStep = stage => {
+        line.stage = stage;
+        saveCernerState();
+        renderCernerList();
+        document.querySelector('#cernerList details[open] .cerner-stage button')?.focus();
+      };
+      const field = (label, type, value, group) => {
+        const wrapper = document.createElement('label');
+        wrapper.textContent = label;
+        const input = document.createElement('input');
+        input.type = type;
+        input.value = value ?? '';
+        wrapper.append(input);
+        group.append(wrapper);
+        return input;
+      };
+      const fields = document.createElement('div');
+      fields.className = 'cerner-lookup-fields';
+      const stage = line.stage || 'location';
+      card.classList.toggle('cerner-checking', stage !== 'quantity');
+      if (stage === 'location') {
+        title.textContent = 'Check location';
+        panel.append(cernerButton('Confirm location', () => finishStep('lot')));
+      } else if (stage === 'lot') {
+        title.textContent = 'Check lot and expiry';
+        const lot = field('Lot / serial (optional)', 'text', line.lot, fields);
+        const expiry = field('Expiry date (optional)', 'date', line.expiry, fields);
+        panel.append(fields, cernerButton('Confirm lot and expiry checked', () => {
+          line.lot = lot.value.trim();
+          line.expiry = expiry.value;
+          finishStep('package');
+        }));
+      } else if (stage === 'package') {
+        title.textContent = 'Review package sizes';
+        const config = line.item.package || {};
+        const inputs = [
+          ['packSize', 'Pack · units per pack'], ['cartonSize', 'Carton · packs per carton'],
+          ['catchSize', 'Catch · packs per catch'], ['stripSize', 'Strip · units per strip']
+        ].map(([key, label]) => {
+          const input = field(label, 'number', config[key] || '', fields);
+          input.min = '1';
+          input.step = '1';
+          return [key, input];
+        });
+        panel.append(fields, cernerButton('Confirm all sizes', () => {
+          if (!inputs.every(([, input]) => input.reportValidity())) return;
+          const edited = Object.fromEntries(inputs.map(([key, input]) => [key, input.valueAsNumber || '']));
+          if (Object.keys(edited).some(key => String(edited[key]) !== String(config[key] || ''))) {
+            line.item.package = { ...config, ...edited, code: line.item.code,
+              name: line.item.name, parentLot: line.item.parentLot || '' };
+            cernerState.masterUpdates ||= {};
+            cernerState.masterUpdates[packageConfigKey(line.item.code, line.item.parentLot)] = line.item.package;
+          }
+          finishStep('quantity');
+        }), cernerButton('Skip package review', () => finishStep('quantity')));
+      } else {
+        title.textContent = 'Confirm picked quantity';
+        const lot = [line.lot, line.expiry].filter(Boolean).join(' · ');
+        if (lot) {
+          const checked = document.createElement('p');
+          checked.textContent = lot;
+          panel.append(checked);
+        }
+        const quantity = field('Final picked quantity', 'number', line.quantity, fields);
+        quantity.min = '0';
+        quantity.step = '1';
+        const pick = cernerButton('Confirm Picked', () => {
+          if (!quantity.reportValidity()) return;
+          line.quantity = quantity.value === '' ? null : quantity.valueAsNumber;
+          line.picked = true;
+          rememberCernerPick(line.item, line.item.package);
+          saveCernerState();
+          renderCernerList();
+          document.querySelector('#cernerList details[open] .cerner-stage button')?.focus();
+        });
+        pick.className = 'confirm-item-btn';
+        panel.append(fields, pick);
+      }
+      card.append(panel);
+    }
+
     function renderCernerList() {
       if (!cernerAccess) return;
       const list = document.getElementById('cernerList');
@@ -1287,14 +1401,6 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           line.quantity == null ? 'Qty skipped' : line.quantity + ' ' + (line.item.uom || 'units')].join(' · ');
         summary.append(title, meta);
         const card = document.createElement('div');
-        const pick = cernerButton(line.picked ? 'Picked' : 'Mark picked', () => {
-          if (!cernerAccess) return;
-          line.picked = true;
-          rememberCernerPick(line.item, line.item.package);
-          saveCernerState();
-          renderCernerList();
-        });
-        if (!line.picked) pick.className = 'confirm-item-btn';
         const remove = cernerButton('Remove', () => {
           if (!cernerAccess) return;
           cernerState.lines.splice(index, 1);
@@ -1303,7 +1409,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         });
         renderCernerItemCard(card, line.item, line.quantity, line.picked ? 'Picked' : 'Pending',
           'Item ' + (index + 1) + ' of ' + cernerState.lines.length,
-          line.picked || !cernerState.picking ? [remove] : [pick, remove]);
+          [remove]);
+        if (index === nextPending) renderCernerPickStage(card, line);
         details.append(summary, card);
         row.append(details);
         list.append(row);
@@ -1332,7 +1439,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       saveCernerState();
       renderCernerList();
       document.getElementById('cernerStatus').textContent = 'Picking list sorted by shelf location.';
-      document.querySelector('#cernerList details[open] .confirm-item-btn')?.focus();
+      document.querySelector('#cernerList details[open] .cerner-stage button')?.focus();
     });
 
     document.getElementById('cernerLookup').addEventListener('submit', event => {
@@ -5714,9 +5821,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       throw new Error('No worksheet has the required Item Number, Item Description, Parent Lot (Brand), and Location columns. Export the Unified Location & Package Master from the helper, then select that .xlsx file.');
     }
 
-    async function mergeLocationPackageMasterToSheet() {
+    async function mergeLocationPackageMasterToSheet(source = 'picker') {
+      const isCerner = source === 'cerner';
+      if (isCerner && !cernerAccess) return;
       const endpoint = LOCATION_MERGE_ENDPOINT;
-      const status = document.getElementById('locationMergeStatus');
+      const status = document.getElementById(isCerner ? 'cernerMergeStatus' : 'locationMergeStatus');
       const setStatus = (message, color) => { status.textContent = message; status.style.color = color; };
       if (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec(?:\?.*)?$/.test(endpoint)) {
         setStatus('The merge endpoint is not configured. Reload the helper and try again.', '#b42318');
@@ -5726,7 +5835,22 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       let locationHeaders, locationRows, packageRows, sourceDescription;
       try {
         const selectedFile = document.getElementById('locationMergeFile')?.files?.[0];
-        if (selectedFile) {
+        if (isCerner) {
+          packageRows = Object.values(cernerState.masterUpdates || {}).map(config => ({
+            'Item Number': config.code,
+            'Item Description': config.name || '',
+            'Parent Lot (Brand)': config.parentLot || '',
+            'Location': '',
+            'Pack Size (Units/Pk)': config.packSize || '',
+            'Carton Size (Pks/Ctn)': config.cartonSize || '',
+            'Catch Size (Pks/Ctch)': config.catchSize || '',
+            'Strip Size (Units/Strip)': config.stripSize || ''
+          }));
+          if (!packageRows.length) throw new Error('Review and edit a package size before updating the master.');
+          locationHeaders = ['Item Number'];
+          locationRows = [...new Set(packageRows.map(row => row['Item Number']))].map(code => ({ 'Item Number': code }));
+          sourceDescription = 'Cerner package changes';
+        } else if (selectedFile) {
           setStatus(`Reading ${selectedFile.name} in this browser…`, '#3730a3');
           const imported = await readUploadedLocationPackageReport(selectedFile);
           locationHeaders = imported.headers;
@@ -5750,7 +5874,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         return;
       }
       const summary = `${locationRows.length.toLocaleString()} location rows and ${packageRows.length.toLocaleString()} package rows from ${sourceDescription}`;
-      if (!confirm(`Continue with ${summary}? The current Google Sheet tabs will first be copied to dated “Previous” tabs. Only the original sheet owner’s Google account can approve the write.`)) return;
+      if (!confirm(`Continue with ${summary}? The merge will back up the current tabs in a separate workbook. Only the original sheet owner’s Google account can approve the write.`)) return;
       const payload = {
         version: 1,
         generatedAt: new Date().toISOString(),
