@@ -685,7 +685,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       <div class="pkg-row-2">
         <div style="flex: 1;">
           <label>Strip Size (Units/Strip)</label>
-          <input type="number" id="stripSize" placeholder="1" style="text-align:center;" disabled>
+          <input type="number" id="stripSize" placeholder="Optional" style="text-align:center;" disabled>
         </div>
         <div style="flex: 1.2;">
           <button id="savePkgBtn" class="save-pkg-btn" onclick="saveCurrentItemPackaging()" disabled>💾 Save Packaging Data</button>
@@ -709,7 +709,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         <div class="calc-box"><div class="calc-val" id="resCartons">0</div><div class="calc-lbl">Cartons</div></div>
         <div class="calc-box"><div class="calc-val" id="resCatches">0</div><div class="calc-lbl">Catches</div></div>
         <div class="calc-box"><div class="calc-val" id="resPacks">0</div><div class="calc-lbl">Packs</div></div>
-        <div class="calc-box"><div class="calc-val" id="resStrips">0</div><div class="calc-lbl">Strips</div></div>
+        <div class="calc-box"><div class="calc-val" id="resStrips">0</div><div class="calc-lbl" id="resStripUnitLabel">Loose units</div></div>
       </div>
       </div>
     </details>
@@ -1241,8 +1241,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         [config?.catchSize, 'packs/catch'], [config?.stripSize, 'units/strip']]
         .filter(([value]) => Number(value) > 0).map(([value, label]) => searchText(value) + ' ' + label);
       if (item.lastUsed && sizes.length) sizes.push('Last used on this device');
+      if (!(Number(config?.stripSize) > 0)) sizes.push('Strip size unavailable · use loose units');
       const meta = [item.parentLot && 'Brand: ' + item.parentLot, item.subinventory].filter(Boolean);
-      const counts = quantity === null ? [] : cernerPackageCounts(quantity, config);
+      const counts = quantity === null ? [] : cernerPackageCounts(quantity, config)
+        .filter(({ label }) => label !== 'Strips' || Number(config?.stripSize) > 0);
       card.className = 'card cerner-item-card';
       card.innerHTML = `
         <div class="item-header">
@@ -1338,6 +1340,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           input.step = '1';
           return [key, input];
         });
+        const unitFallback = document.createElement('small');
+        unitFallback.textContent = 'Leave strip size blank to use loose units.';
         panel.append(fields, cernerButton('Confirm all sizes', () => {
           if (!inputs.every(([, input]) => input.reportValidity())) return;
           const edited = Object.fromEntries(inputs.map(([key, input]) => [key, input.valueAsNumber || '']));
@@ -1348,7 +1352,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             cernerState.masterUpdates[packageConfigKey(line.item.code, line.item.parentLot)] = line.item.package;
           }
           finishStep('quantity');
-        }), cernerButton('Skip package review', () => finishStep('quantity')));
+        }), cernerButton('Skip package review', () => finishStep('quantity')), unitFallback);
       } else {
         title.textContent = 'Confirm picked quantity';
         const lot = [line.lot, line.expiry].filter(Boolean).join(' · ');
@@ -2441,7 +2445,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           const packageKey = packageConfigKey(added.code, added.parentLot);
           packagingDb[packageKey] = { code: added.code, name: added.name, parentLot: added.parentLot,
             packSize: Number(item.package.packSize) || 0, cartonSize: Number(item.package.cartonSize) || 0,
-            catchSize: Number(item.package.catchSize) || 0, stripSize: Number(item.package.stripSize) || 1 };
+            catchSize: Number(item.package.catchSize) || 0, stripSize: Number(item.package.stripSize) || 0 };
         }
         currentIndex = insertIndex;
         saveSessionState();
@@ -2782,7 +2786,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             packSize: parseInt(valueAt(row, packColumn), 10) || 0,
             cartonSize: parseInt(valueAt(row, cartonColumn), 10) || 0,
             catchSize: parseInt(valueAt(row, catchColumn), 10) || 0,
-            stripSize: parseInt(valueAt(row, stripColumn), 10) || 1
+            stripSize: parseInt(valueAt(row, stripColumn), 10) || 0
           };
           const key = packageConfigKey(code, parentLot);
           const previous = packageRows.get(key);
@@ -3083,7 +3087,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
               packSize: parseInt(r['Pack Size (Units/Pk)'] || r['Pack Size'] || r['Pack'] || 0) || 0,
               cartonSize: parseInt(r['Carton Size (Pks/Ctn)'] || r['Carton Size'] || r['Carton'] || 0) || 0,
               catchSize: parseInt(r['Catch Size (Pks/Ctch)'] || r['Catch Size'] || r['Catch'] || 0) || 0,
-              stripSize: parseInt(r['Strip Size (Units/Strip)'] || r['Strip Size'] || r['Strip'] || 1) || 1
+              stripSize: parseInt(r['Strip Size (Units/Strip)'] || r['Strip Size'] || r['Strip'] || 0) || 0
             };
             packagingDb[packageConfigKey(itemCodeStr, parentLot)] = config;
             count++;
@@ -4097,7 +4101,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         const value = document.createElement('div');
         value.className = 'calc-lbl';
         const input = document.getElementById(id).value;
-        value.textContent = input ? input + ' ' + unit : 'No size set';
+        value.textContent = input ? input + ' ' + unit : id === 'stripSize' ? 'Use loose units' : 'No size set';
         size.append(title, value);
         return size;
       });
@@ -4178,7 +4182,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       const pSize = parseInt(document.getElementById('packSize').value) || 0;
       const ctnSize = parseInt(document.getElementById('cartonSizeInPacks').value) || 0;
       const ctchSize = parseInt(document.getElementById('catchSizeInPacks').value) || 0;
-      const stpSize = parseInt(document.getElementById('stripSize').value) || 1;
+      const stpSize = parseInt(document.getElementById('stripSize').value, 10) || 0;
 
       const configKey = packageConfigKey(item.code, item.parentLot);
       packagingDb[configKey] = {
@@ -4255,7 +4259,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       document.getElementById('pickConfirmExpiry').textContent = item.expiry || '—';
       document.getElementById('pickConfirmRequested').textContent = `${item.requestedQty ?? 0} ${item.uom || ''}`.trim();
       document.getElementById('pickConfirmQuantity').textContent = `${document.getElementById('pickedQtyInput').value || 0} ${item.uom || ''}`.trim();
-      document.getElementById('pickConfirmPackaging').textContent = `${describeCurrentPackaging()}. Breakdown: ${document.getElementById('resCartons').textContent} cartons, ${document.getElementById('resCatches').textContent} catches, ${document.getElementById('resPacks').textContent} packs, ${document.getElementById('resStrips').textContent} strips.`;
+      document.getElementById('pickConfirmPackaging').textContent = `${describeCurrentPackaging()}. Breakdown: ${document.getElementById('resCartons').textContent} cartons, ${document.getElementById('resCatches').textContent} catches, ${document.getElementById('resPacks').textContent} packs, ${document.getElementById('resStrips').textContent} ${document.getElementById('resStripUnitLabel').textContent.toLowerCase()}.`;
       document.getElementById('pickConfirmIdentity').textContent = pickedByIdentity?.display || '—';
       document.getElementById('pickConfirmRemarks').textContent = getItemReportComment(item) || 'None';
       document.getElementById('pickConfirmPlacement').value = cleanPlacementValue(item.itemPicked && item.pickedPlacement !== undefined ? item.pickedPlacement : pickedPlacementLocation);
@@ -4741,7 +4745,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         document.getElementById('resCartons').innerText = 0;
         document.getElementById('resCatches').innerText = 0;
         document.getElementById('resPacks').innerText = 0;
-        document.getElementById('resStrips').innerText = stripSize ? Math.floor(requestedQty / stripSize) : 0;
+        renderStripOrUnitCount(requestedQty, stripSize);
         ['qtyCartons', 'qtyCatches', 'qtyPacks'].forEach(id => document.getElementById(id).value = 0);
         document.getElementById('qtyLooseUnits').value = Math.max(0, Number(requestedQty) || 0);
         return;
@@ -4764,8 +4768,6 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         remainingPacks = remainingPacks % catchSizeInPacks;
       }
 
-      const strips = stripSize ? Math.floor(remainingUnitsAfterPacks / stripSize) : 0;
-
       document.getElementById('qtyCartons').value = cartons;
       document.getElementById('qtyCatches').value = catches;
       document.getElementById('qtyPacks').value = remainingPacks;
@@ -4774,7 +4776,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       document.getElementById('resCartons').innerText = cartons;
       document.getElementById('resCatches').innerText = catches;
       document.getElementById('resPacks').innerText = remainingPacks;
-      document.getElementById('resStrips').innerText = strips;
+      renderStripOrUnitCount(remainingUnitsAfterPacks, stripSize);
+    }
+
+    function renderStripOrUnitCount(units, stripSize) {
+      document.getElementById('resStripUnitLabel').textContent = stripSize ? 'Strips' : 'Loose units';
+      document.getElementById('resStrips').innerText = stripSize ? Math.floor(units / stripSize) : units;
     }
 
     function updatePickedQuantityFromPackageCounts() {
@@ -4795,7 +4802,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       document.getElementById('resCartons').innerText = cartons;
       document.getElementById('resCatches').innerText = catches;
       document.getElementById('resPacks').innerText = packs;
-      document.getElementById('resStrips').innerText = stripSize ? Math.floor(looseUnits / stripSize) : 0;
+      renderStripOrUnitCount(looseUnits, stripSize);
       saveSessionState();
       renderSummaryTable();
     }
