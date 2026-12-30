@@ -1,0 +1,10 @@
+name: Pages runner diagnostic
+on:
+  push:
+    branches: [diagnostic/pages-runner]
+permissions: {}
+jobs:
+  runner-check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "GitHub-hosted Ubuntu runner is ready"
