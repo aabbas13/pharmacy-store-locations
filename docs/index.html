@@ -1692,7 +1692,31 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     }
 
     const progressLinkPrefix = '#progress=';
+    const progressShareIdPattern = /^[A-Za-z0-9]{20}$/;
     let openingProgressLink = false;
+
+    async function requestProgressShare(path = '', options = {}) {
+      const user = firebase.auth().currentUser;
+      if (!pickerAccess || !user) throw new Error('Sign in with PickHelper access first.');
+      const project = firebase.app().options.projectId;
+      const collection = 'https://firestore.googleapis.com/v1/projects/' +
+        encodeURIComponent(project) + '/databases/(default)/documents/pickerProgressShares';
+      const response = await fetch(collection + path, {
+        ...options,
+        headers: {
+          Authorization: 'Bearer ' + await user.getIdToken(),
+          ...(options.body ? { 'Content-Type': 'application/json' } : {})
+        },
+        cache: 'no-store'
+      });
+      if (!response.ok) {
+        if (path && [403, 404].includes(response.status)) {
+          throw new Error('This link is unavailable or expired. Ask the sender for a new link.');
+        }
+        throw new Error('Shared progress is unavailable. Check your connection and try again.');
+      }
+      return response.json();
+    }
 
     window.addEventListener('hashchange', importProgressLink);
 
@@ -1727,18 +1751,27 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           ? 'https://aabbas13.github.io/pharmacy-store-locations/'
           : location.href);
         url.search = '';
-        url.hash = progressLinkPrefix + await encodePickingProgress(JSON.stringify(progress));
+        const payload = await encodePickingProgress(JSON.stringify(progress));
+        if (payload.length > 950000) throw new Error('This session is too large to share by link.');
+        const share = await requestProgressShare('', {
+          method: 'POST',
+          body: JSON.stringify({
+            fields: {
+              payload: { stringValue: payload },
+              expiresAt: { timestampValue: new Date(Date.now() + 7 * 86400000).toISOString() }
+            }
+          })
+        });
+        const shareId = share.name?.split('/').pop();
+        if (!progressShareIdPattern.test(shareId)) throw new Error('Could not create a shared progress code.');
+        url.hash = progressLinkPrefix + shareId;
         field.value = url.href;
         field.classList.remove('hidden');
         try {
           await navigator.clipboard.writeText(field.value);
           field.value = '';
           field.classList.add('hidden');
-          field.value = '';
-          field.classList.add('hidden');
-          field.value = '';
-          field.classList.add('hidden');
-          status.textContent = 'Progress link copied. Share only with the person receiving the pick slip.';
+          status.textContent = 'Progress link copied. It expires in 7 days.';
         } catch {
           field.select();
           status.textContent = 'Copy the selected link and share it with the person receiving the pick slip.';
@@ -1752,7 +1785,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       if (!pickerAccess || openingProgressLink || !location.hash.startsWith(progressLinkPrefix)) return;
       openingProgressLink = true;
       try {
-        const text = await decodePickingProgress(location.hash.slice(progressLinkPrefix.length));
+        const reference = location.hash.slice(progressLinkPrefix.length);
+        const payload = progressShareIdPattern.test(reference)
+          ? (await requestProgressShare('/' + reference)).fields?.payload?.stringValue
+          : reference;
+        const text = await decodePickingProgress(payload);
         if (await restoreProgressTransfer(text, true)) {
           switchAppView('picker');
           history.replaceState(history.state, '', location.pathname + location.search);
