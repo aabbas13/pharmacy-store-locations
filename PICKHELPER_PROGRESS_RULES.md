@@ -25,7 +25,20 @@ match /pickerProgressShares/{shareId} {
   allow get: if hasPickerAccess()
     && shareId.matches('^[A-Za-z0-9]{20}$')
     && resource.data.expiresAt > request.time;
+
+  match /confirmedPicks/{rowId} {
+    function sessionIsOpen() {
+      return get(/databases/$(database)/documents/pickerProgressShares/$(shareId)).data.expiresAt > request.time;
+    }
+
+    allow get, list: if hasPickerAccess() && sessionIsOpen();
+    allow create: if hasPickerAccess() && sessionIsOpen()
+      && rowId.matches('^[0-9]{1,8}$')
+      && request.resource.data.keys().hasOnly(['pick'])
+      && request.resource.data.pick is string
+      && request.resource.data.pick.size() <= 12000;
+  }
 }
 ```
 
-Security rules reject reads after expiration. Expired documents remain in Firestore until a project administrator deletes them or enables a Firestore TTL policy on `expiresAt` for `pickerProgressShares`. TTL requires billing.
+Security rules reject reads after expiration. Delete expired sessions recursively to remove both the link and its confirmations. A Firestore TTL policy on the parent alone does not delete subcollections.

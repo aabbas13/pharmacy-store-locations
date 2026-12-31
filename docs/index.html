@@ -551,7 +551,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       <option value="2">2× speed</option>
     </select>
     </details>
-    <button type="button" class="secondary" onclick="copyPickingProgressLink()" style="width:100%;margin:8px 0;">Copy progress link</button>
+    <button id="copyProgressButton" type="button" class="secondary" onclick="copyPickingProgressLink()" style="width:100%;margin:8px 0;">Copy progress link</button>
     <input id="pickingProgressLink" type="text" aria-label="Progress link" readonly class="hidden">
     <small id="progressShareStatus" role="status"></small>
     <details class="picker-secondary-details">
@@ -1685,6 +1685,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         sessionId: String(sessionId).trim(),
         savedAt: new Date().toISOString(),
         pickList, packagingDb, currentIndex, locationMap, moveOrderNum, customerName,
+        liveShareId: livePicking?.rows === pickList ? livePicking.id : null,
         pickedPlacementLocation, confirmedPickCount, placementUpdateRequired,
         rawHeaderMatrix, rawFooterRows, irFooterRow, originalColWidths, originalMerges,
         pickSlipDate, pickedByIdentity, reportMetadataList
@@ -1694,6 +1695,65 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     const progressLinkPrefix = '#progress=';
     const progressShareIdPattern = /^[A-Za-z0-9]{20}$/;
     let openingProgressLink = false;
+    let livePicking = null;
+    let confirmingLivePick = false;
+
+    function livePickingStatus(message) {
+      document.getElementById('sessionPersistenceStatus').textContent = message;
+    }
+
+    function joinLivePicking(id) {
+      if (!pickList.length || !pickList.every(item => item.sharedRowId)) return;
+      const live = { id, rows: pickList, applied: new Set() };
+      livePicking = live;
+      saveSessionState();
+      void syncLivePicks(live);
+    }
+
+    async function syncLivePicks(live) {
+      if (live !== livePicking || !pickerAccess || live.rows !== pickList) return;
+      try {
+        let pageToken = '';
+        let changed = false;
+        do {
+          const query = pageToken ? '?pageToken=' + encodeURIComponent(pageToken) : '';
+          const page = await requestProgressShare('/' + live.id + '/confirmedPicks' + query);
+          if (live !== livePicking || live.rows !== pickList || !pickerAccess) return;
+          for (const document of page.documents || []) {
+            const rowId = document.name.split('/').pop();
+            if (live.applied.has(rowId)) continue;
+            const item = pickList.find(row => row.sharedRowId === rowId);
+            if (!item) continue;
+            const pick = JSON.parse(document.fields.pick.stringValue);
+            if (!Number.isFinite(pick?.finalPickedQty) || typeof pick.comment !== 'string' ||
+                typeof pick.pickedPlacement !== 'string') continue;
+            item.finalPickedQty = pick.finalPickedQty;
+            item.comment = pick.comment;
+            item.pickedPlacement = pick.pickedPlacement;
+            item.itemPicked = item.locationConfirmed = item.lotConfirmed = true;
+            live.applied.add(rowId);
+            changed = true;
+          }
+          pageToken = page.nextPageToken;
+        } while (pageToken);
+        if (changed) {
+          confirmedPickCount = pickList.filter(item => item.itemPicked).length;
+          saveSessionState();
+          if (pickList[currentIndex]?.itemPicked && !confirmingLivePick) {
+            closePickConfirmation();
+            renderCurrentItem();
+          }
+          renderSummaryTable();
+        }
+        livePickingStatus('Live session · confirmed picks synced');
+      } catch {
+        livePickingStatus('Live session · sync unavailable, retrying');
+      } finally {
+        if (live === livePicking && live.rows === pickList && pickerAccess) {
+          setTimeout(() => void syncLivePicks(live), 4000);
+        }
+      }
+    }
 
     async function requestProgressShare(path = '', options = {}) {
       const user = firebase.auth().currentUser;
@@ -1713,7 +1773,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         if (path && [403, 404].includes(response.status)) {
           throw new Error('This link is unavailable or expired. Ask the sender for a new link.');
         }
-        throw new Error('Shared progress is unavailable (HTTP ' + response.status + ').');
+        const error = new Error('Shared progress is unavailable (HTTP ' + response.status + ').');
+        error.status = response.status;
+        throw error;
       }
       return response.json();
     }
@@ -1743,26 +1805,35 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
     async function copyPickingProgressLink() {
       if (!pickList.length) return;
+      const button = document.getElementById('copyProgressButton');
+      if (button.disabled) return;
+      button.disabled = true;
       const status = document.getElementById('progressShareStatus');
       const field = document.getElementById('pickingProgressLink');
       try {
-        const progress = { format: 'hmc-picking-progress', session: snapshotCurrentSession() };
+        const rows = pickList;
         const url = new URL(location.protocol === 'file:'
           ? 'https://aabbas13.github.io/pharmacy-store-locations/'
           : location.href);
         url.search = '';
-        const payload = await encodePickingProgress(JSON.stringify(progress));
-        if (payload.length > 950000) throw new Error('This session is too large to share by link.');
-        const shareId = crypto.randomUUID().replace(/-/g, '').slice(0, 20);
-        await requestProgressShare('?documentId=' + shareId, {
-          method: 'POST',
-          body: JSON.stringify({
-            fields: {
-              payload: { stringValue: payload },
-              expiresAt: { timestampValue: new Date(Date.now() + 7 * 86400000).toISOString() }
-            }
-          })
-        });
+        const existing = livePicking?.rows === rows ? livePicking : null;
+        const shareId = existing?.id || crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+        if (!existing) {
+          rows.forEach((item, index) => { item.sharedRowId = String(index); });
+          const progress = { format: 'hmc-picking-progress', session: snapshotCurrentSession() };
+          const payload = await encodePickingProgress(JSON.stringify(progress));
+          if (payload.length > 950000) throw new Error('This session is too large to share by link.');
+          await requestProgressShare('?documentId=' + shareId, {
+            method: 'POST',
+            body: JSON.stringify({
+              fields: {
+                payload: { stringValue: payload },
+                expiresAt: { timestampValue: new Date(Date.now() + 7 * 86400000).toISOString() }
+              }
+            })
+          });
+          if (rows === pickList) joinLivePicking(shareId);
+        }
         url.hash = progressLinkPrefix + shareId;
         field.value = url.href;
         field.classList.remove('hidden');
@@ -1777,6 +1848,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         }
       } catch (error) {
         status.textContent = 'Could not create progress link. ' + error.message;
+      } finally {
+        button.disabled = false;
       }
     }
 
@@ -1790,6 +1863,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           : reference;
         const text = await decodePickingProgress(payload);
         if (await restoreProgressTransfer(text, true)) {
+          if (progressShareIdPattern.test(reference)) joinLivePicking(reference);
           switchAppView('picker');
           history.replaceState(history.state, '', location.pathname + location.search);
         }
@@ -2029,6 +2103,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           return;
         }
         await restorePersistentSession(saved);
+        if (progressShareIdPattern.test(saved.liveShareId)) joinLivePicking(saved.liveShareId);
       } catch (error) {
         alert(`Could not resume this saved session: ${error.message || error}`);
       }
@@ -2184,6 +2259,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     function saveSessionState() {
       sessionStorage.setItem('hmc_app_version', HMC_APP_VERSION);
       sessionStorage.setItem('hmc_pickList', JSON.stringify(pickList));
+      if (livePicking?.rows === pickList) sessionStorage.setItem('hmc_liveShareId', livePicking.id);
+      else sessionStorage.removeItem('hmc_liveShareId');
       sessionStorage.setItem('hmc_packagingDb', JSON.stringify(packagingDb));
       sessionStorage.setItem('hmc_currentIndex', currentIndex);
       sessionStorage.setItem('hmc_locationMap', JSON.stringify(locationMap));
@@ -3604,6 +3681,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     }
 
     async function appendSelectedPickSlips() {
+      if (livePicking?.rows === pickList) {
+        document.getElementById('addPickSlipsStatus').textContent = 'Start a new session to combine additional slips before sharing.';
+        return;
+      }
       const input = document.getElementById('addPickSlipsInput');
       const files = Array.from(input.files || []);
       const status = document.getElementById('addPickSlipsStatus');
@@ -4754,19 +4835,55 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       speakVoiceResponse(`I did not recognize “${phrase}”. Available examples: ${voicePhrases.readPackage}, ${voicePhrases.setPack.replace('{number}', '10')}, ${voicePhrases.confirmLot}, or ${voicePhrases.nextPending}.`);
     }
 
-    function commitConfirmedPick() {
+    async function commitConfirmedPick() {
       const item = pickList[currentIndex];
-      if (!item) return;
+      if (!item || confirmingLivePick) return;
+      const live = livePicking?.rows === pickList ? livePicking : null;
+      let sharedPick;
+      if (live) {
+        const button = document.getElementById('finalizePickBtn');
+        sharedPick = {
+          itemPicked: true,
+          locationConfirmed: true,
+          lotConfirmed: true,
+          finalPickedQty: item.finalPickedQty,
+          comment: document.getElementById('itemComment').value.trim(),
+          pickedPlacement: cleanPlacementValue(document.getElementById('pickConfirmPlacement').value)
+        };
+        confirmingLivePick = true;
+        button.disabled = true;
+        try {
+          await requestProgressShare('/' + live.id + '/confirmedPicks?documentId=' + item.sharedRowId, {
+            method: 'POST', body: JSON.stringify({ fields: { pick: { stringValue: JSON.stringify(sharedPick) } } })
+          });
+          live.applied.add(item.sharedRowId);
+        } catch (error) {
+          if (error.status === 409) {
+            live.applied.delete(item.sharedRowId);
+            closePickConfirmation();
+            alert('Another picker already confirmed this item. Its saved quantity will sync shortly.');
+          } else {
+            alert('The pick could not be shared. Check your connection and try confirming again.');
+          }
+          return;
+        } finally {
+          confirmingLivePick = false;
+          button.disabled = false;
+        }
+        if (live !== livePicking || !live.rows.includes(item) || !pickerAccess) return;
+        item.finalPickedQty = sharedPick.finalPickedQty;
+      }
       const newlyConfirmed = !item.itemPicked;
       item.itemPicked = true;
       rememberCernerPick(item, getPackageConfig(item));
-      item.comment = document.getElementById('itemComment').value.trim();
-      pickedPlacementLocation = cleanPlacementValue(document.getElementById('pickConfirmPlacement').value);
+      item.comment = sharedPick?.comment ?? document.getElementById('itemComment').value.trim();
+      pickedPlacementLocation = sharedPick?.pickedPlacement ?? cleanPlacementValue(document.getElementById('pickConfirmPlacement').value);
       item.pickedPlacement = pickedPlacementLocation;
       if (newlyConfirmed) confirmedPickCount += 1;
 
+      const stillOnItem = pickList[currentIndex] === item;
       const pSize = parseInt(document.getElementById('packSize').value) || 0;
-      if (pSize > 0) {
+      if (stillOnItem && pSize > 0) {
         saveCurrentItemPackaging();
       }
 
@@ -4775,7 +4892,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       updateStatusBadge();
       renderSummaryTable();
       placementUpdateRequired = false;
-      navigateNextPending();
+      if (stillOnItem) navigateNextPending();
     }
 
     function updateStatusBadge() {
@@ -6332,7 +6449,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
       function unlockPicker(user, claims, auth) {
         const priorUid = sessionStorage.getItem("hmc_auth_uid");
-        if (priorUid && priorUid !== user.uid) clearPickingSession();
+        if (priorUid && priorUid !== user.uid) {
+          sessionStorage.removeItem('hmc_liveShareId');
+          clearPickingSession();
+        }
         sessionStorage.setItem("hmc_auth_uid", user.uid);
         passwordChangeForm.hidden = true;
         setPickerAccess(user, claims);
@@ -6344,6 +6464,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         }
         gate.hidden = true;
         document.documentElement.classList.remove("auth-locked");
+        const liveShareId = sessionStorage.getItem('hmc_liveShareId');
+        if (pickerAccess && progressShareIdPattern.test(liveShareId)) joinLivePicking(liveShareId);
         void importProgressLink();
         if (!document.getElementById("storeAppsSignOut")) {
           const signOut = document.createElement("button");
@@ -6352,6 +6474,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           signOut.type = "button";
           signOut.textContent = "Sign out";
           signOut.addEventListener("click", async () => {
+            livePicking = null;
+            sessionStorage.removeItem('hmc_liveShareId');
             clearPickingSession();
             await auth.signOut();
           });
