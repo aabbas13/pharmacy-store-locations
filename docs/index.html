@@ -6147,6 +6147,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
     function openPendingMasterUpdates() {
       if (!pickerAdmin) return;
+      switchAppView('picker');
       const inbox = document.getElementById('pendingMasterUpdates');
       inbox.focus();
       inbox.scrollIntoView({ block: 'start', behavior: 'smooth' });
