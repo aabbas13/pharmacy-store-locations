@@ -803,10 +803,18 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       <small id="locationMergeFileStatus" style="display:block; margin-bottom:8px; color:#64748b; font-size:.75rem;">No file selected. Without a file, the merge uses the current data in this picking session.</small>
       <div style="display:flex; gap:8px; margin-top:9px; flex-wrap:wrap;">
         <button type="button" class="start-btn" onclick="mergeLocationPackageMasterToSheet()" style="margin:0;">🔐 Verify owner &amp; merge to sheet</button>
+        <button id="retryCompletedMasterUpdate" type="button" class="secondary hidden" onclick="initiateCompletedMasterUpdate(true)">Retry automatic update</button>
       </div>      <p id="locationMergeStatus" role="status" style="margin:8px 0 0; font-size:.78rem; color:#475569;">Endpoint configured. The merge will create dated backups before updating the Sheet.</p>
     </section>
     <button class="reset-btn" onclick="clearSessionAndReset()">🗑️ Clear Session & Start Fresh</button>
   </div>
+
+  <section id="pendingMasterUpdates" class="card hidden" aria-label="Pending master updates">
+    <h3>Pending Location &amp; Package Master updates</h3>
+    <button type="button" class="secondary" onclick="refreshPendingMasterUpdates()">Refresh pending updates</button>
+    <p id="pendingMasterUpdateStatus" role="status"></p>
+    <ul id="pendingMasterUpdateList"></ul>
+  </section>
 
   <div id="pendingReportModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="pendingReportTitle">
     <div class="modal-content" style="max-width:480px;">
@@ -1059,12 +1067,22 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
   <script>
     let pickerAccess = false;
+    let pickerAdmin = false;
+    let pendingMasterRefreshTimer;
     let cernerAccess = false;
     let cernerAccount = '';
     let cernerState = { lines: [], recent: {} };
 
     function setPickerAccess(user, claims = {}) {
       const isAdmin = claims.store_admin === true;
+      pickerAdmin = isAdmin;
+      document.getElementById('pendingMasterUpdates').classList.toggle('hidden', !isAdmin);
+      clearInterval(pendingMasterRefreshTimer);
+      if (isAdmin) {
+        void refreshPendingMasterUpdates();
+        pendingMasterRefreshTimer = setInterval(() => void refreshPendingMasterUpdates(), 60000);
+      }
+      else document.getElementById('pendingMasterUpdateList').replaceChildren();
       pickerAccess = isAdmin || claims.picking_helper === true;
       cernerAccess = isAdmin || claims.cerner_pick_helper === true;
       cernerAccount = user?.uid || '';
@@ -1731,6 +1749,17 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             item.comment = pick.comment;
             item.pickedPlacement = pick.pickedPlacement;
             item.itemPicked = item.locationConfirmed = item.lotConfirmed = true;
+            if (typeof pick.masterLocation === 'string' && pick.masterLocation) {
+              locationMap[item.code] = pick.masterLocation;
+            }
+            if (pick.packaging && ['packSize', 'cartonSize', 'catchSize', 'stripSize']
+                .every(field => Number.isSafeInteger(pick.packaging[field]) && pick.packaging[field] >= 0)) {
+              packagingDb[packageConfigKey(item.code, item.parentLot)] = {
+                code: item.code, name: item.name, parentLot: item.parentLot || '',
+                packSize: pick.packaging.packSize, cartonSize: pick.packaging.cartonSize,
+                catchSize: pick.packaging.catchSize, stripSize: pick.packaging.stripSize
+              };
+            }
             live.applied.add(rowId);
             changed = true;
           }
@@ -1744,6 +1773,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             renderCurrentItem();
           }
           renderSummaryTable();
+          if (pickList.every(item => item.itemPicked)) void initiateCompletedMasterUpdate(false);
         }
         livePickingStatus('Live session · confirmed picks synced');
       } catch {
@@ -4850,6 +4880,14 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           comment: document.getElementById('itemComment').value.trim(),
           pickedPlacement: cleanPlacementValue(document.getElementById('pickConfirmPlacement').value)
         };
+        sharedPick.masterLocation = locationMap[item.code] || '';
+        sharedPick.packaging = {
+          packSize: Number.parseInt(document.getElementById('packSize').value, 10) || 0,
+          cartonSize: Number.parseInt(document.getElementById('cartonSizeInPacks').value, 10) || 0,
+          catchSize: Number.parseInt(document.getElementById('catchSizeInPacks').value, 10) || 0,
+          stripSize: Number.parseInt(document.getElementById('stripSize').value, 10) || 0
+        };
+        if (!Object.values(sharedPick.packaging).some(value => value > 0)) delete sharedPick.packaging;
         confirmingLivePick = true;
         button.disabled = true;
         try {
@@ -4883,7 +4921,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
       const stillOnItem = pickList[currentIndex] === item;
       const pSize = parseInt(document.getElementById('packSize').value) || 0;
-      if (stillOnItem && pSize > 0) {
+      if (sharedPick?.packaging) {
+        packagingDb[packageConfigKey(item.code, item.parentLot)] = {
+          code: item.code, name: item.name, parentLot: item.parentLot || '', ...sharedPick.packaging
+        };
+      } else if (stillOnItem && pSize > 0) {
         saveCurrentItemPackaging();
       }
 
@@ -4892,6 +4934,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       updateStatusBadge();
       renderSummaryTable();
       placementUpdateRequired = false;
+      if (pickList.every(row => row.itemPicked)) void initiateCompletedMasterUpdate(true);
       if (stillOnItem) navigateNextPending();
     }
 
@@ -6116,9 +6159,14 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         locations: locationRows,
         packages: packageRows
       };
+      setStatus(`Opening Google sign-in and sending ${summary} for owner verification…`, '#3730a3');
+      submitLocationMasterUpdate(payload);
+    }
+
+    function submitLocationMasterUpdate(payload) {
       const form = document.createElement('form');
       form.method = 'POST';
-      form.action = endpoint;
+      form.action = LOCATION_MERGE_ENDPOINT;
       form.target = '_blank';
       form.acceptCharset = 'UTF-8';
       const input = document.createElement('input');
@@ -6127,9 +6175,129 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       input.value = JSON.stringify(payload);
       form.appendChild(input);
       document.body.appendChild(form);
-      setStatus(`Opening Google sign-in and sending ${summary} for owner verification…`, '#3730a3');
       form.submit();
       form.remove();
+    }
+
+    let completionUpdateRows;
+
+    async function pendingMasterRequest(path = '', options = {}) {
+      const user = firebase.auth().currentUser;
+      if (!pickerAccess || !user) throw new Error('Sign in to PickHelper first.');
+      const project = encodeURIComponent(firebase.app().options.projectId);
+      const response = await fetch(`https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents/pickerMasterUpdates${path}`, {
+        ...options,
+        headers: { Authorization: 'Bearer ' + await user.getIdToken(), 'Content-Type': 'application/json' },
+        cache: 'no-store'
+      });
+      if (response.status === 409 && options.method === 'POST') return null;
+      if (!response.ok) throw new Error('Pending updates are unavailable (HTTP ' + response.status + ').');
+      return response.json();
+    }
+
+    async function initiateCompletedMasterUpdate(openGoogle) {
+      const rows = pickList;
+      if (!rows.length || rows === completionUpdateRows || rows.some(item => !item.itemPicked)) return;
+      completionUpdateRows = rows;
+      const status = document.getElementById('locationMergeStatus');
+      const retry = document.getElementById('retryCompletedMasterUpdate');
+      retry.classList.add('hidden');
+      try {
+        const completedAt = new Date().toISOString();
+        const locationHeaders = locationMasterHeaders.length ? locationMasterHeaders : ['Item Code', 'Location'];
+        const codeHeader = locationHeaders.find(header => canonicalMergeHeader(header) === 'itemnumber');
+        const itemCodes = new Set(rows.map(item => String(item.code).trim()));
+        const packageKeys = new Set(rows.map(item => packageConfigKey(item.code, item.parentLot)));
+        const locations = buildUpdatedLocationExportRows().filter(row => itemCodes.has(String(row[codeHeader]).trim()));
+        const packages = buildUnifiedLocationPackageRows().filter(row =>
+          packageKeys.has(packageConfigKey(row['Item Number'], row['Parent Lot (Brand)'])));
+        if (!locationHeaders.length || !locations.length || !packages.length) {
+          throw new Error('Load the Location Master and save package information before submitting an update.');
+        }
+        const identifier = sessionId || moveOrderNum;
+        const sharedId = livePicking?.rows === rows ? livePicking.id : '';
+        const signature = sharedId || JSON.stringify([identifier, pickSlipDate, rows.map(item => [item.reportId, item.line, item.code, item.lot]).sort()]);
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(signature));
+        const id = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+        const payload = { version: 1, generatedAt: completedAt, locationSheetName: locationMasterSheetName || 'Locations', locationHeaders, locations, packages };
+        const encoded = await encodePickingProgress(JSON.stringify(payload));
+        if (encoded.length > 950000) throw new Error('The update is too large for the admin inbox. Export the master workbook for manual review.');
+        const queued = await pendingMasterRequest('?documentId=' + id, {
+          method: 'POST',
+          body: JSON.stringify({ fields: {
+            payload: { stringValue: encoded },
+            session: { stringValue: String(identifier).slice(0, 180) },
+            moveOrder: { stringValue: String(moveOrderNum).slice(0, 180) },
+            picker: { stringValue: String(pickedByIdentity?.display || '').slice(0, 180) },
+            completedAt: { timestampValue: completedAt },
+            itemCount: { integerValue: String(rows.length) },
+            resolved: { booleanValue: false }
+          } })
+        });
+        if (pickerAdmin) void refreshPendingMasterUpdates();
+        if (rows !== pickList) return;
+        status.textContent = queued
+          ? 'Update sent to the admin inbox. Sign in as the Sheet owner to apply it.'
+          : 'An update for this session was already sent to the admin inbox.';
+        if (openGoogle && queued) submitLocationMasterUpdate(payload);
+      } catch (error) {
+        if (completionUpdateRows === rows) completionUpdateRows = null;
+        if (rows === pickList) {
+          retry.classList.remove('hidden');
+          status.textContent = 'Automatic update could not be queued. ' + error.message;
+        }
+      }
+    }
+
+    async function refreshPendingMasterUpdates() {
+      if (!pickerAdmin) return;
+      const list = document.getElementById('pendingMasterUpdateList');
+      const status = document.getElementById('pendingMasterUpdateStatus');
+      try {
+        const entries = [];
+        let pageToken = '';
+        do {
+          const mask = ['session', 'moveOrder', 'picker', 'completedAt', 'itemCount', 'resolved']
+            .map(field => 'mask.fieldPaths=' + field).join('&');
+          const page = await pendingMasterRequest('?' + mask + (pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : ''));
+          entries.push(...(page.documents || []).filter(entry => !entry.fields.resolved.booleanValue));
+          pageToken = page.nextPageToken;
+        } while (pageToken);
+        if (!pickerAdmin) return;
+        list.replaceChildren();
+        status.textContent = entries.length ? `${entries.length} awaiting Sheet owner confirmation.` : 'No pending updates.';
+        for (const entry of entries) {
+          const fields = entry.fields;
+          const id = entry.name.split('/').pop();
+          const row = document.createElement('li');
+          row.textContent = `Session ${fields.session.stringValue} · move order ${fields.moveOrder.stringValue} · ${fields.picker.stringValue || 'Picker unnamed'} · ${fields.itemCount.integerValue} items · ${new Date(fields.completedAt.timestampValue).toLocaleString()} `;
+          const open = document.createElement('button');
+          open.type = 'button';
+          open.textContent = 'Open Google update';
+          open.onclick = async () => {
+            try {
+              const saved = await pendingMasterRequest('/' + id);
+              submitLocationMasterUpdate(JSON.parse(await decodePickingProgress(saved.fields.payload.stringValue)));
+            } catch (error) { status.textContent = error.message; }
+          };
+          const resolve = document.createElement('button');
+          resolve.type = 'button';
+          resolve.textContent = 'Mark applied';
+          resolve.onclick = async () => {
+            if (!confirm('Did Google Apps Script confirm that this update was applied?')) return;
+            try {
+              await pendingMasterRequest('/' + id + '?updateMask.fieldPaths=resolved', {
+                method: 'PATCH', body: JSON.stringify({ fields: { resolved: { booleanValue: true } } })
+              });
+              await refreshPendingMasterUpdates();
+            } catch (error) { status.textContent = error.message; }
+          };
+          row.append(open, resolve);
+          list.append(row);
+        }
+      } catch (error) {
+        status.textContent = error.message;
+      }
     }
     function exportUnifiedMasterExcel() {
       const exportData = buildUnifiedLocationPackageRows();
