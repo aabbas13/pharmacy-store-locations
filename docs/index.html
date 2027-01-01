@@ -74,6 +74,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     .header-sub { font-size: 0.8rem; opacity: 0.9; margin-top: 2px; }
     .header-date { font-size: 0.74rem; font-weight: 700; margin-top: 3px; color: #dbeafe; }
     .header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; max-width: 62%; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .header-btn { background: rgba(255,255,255,0.2); border: 1px solid rgba(255,255,255,0.4); color: white; padding: 6px 12px; border-radius: 8px; font-size: 0.85rem; font-weight: bold; cursor: pointer; text-decoration: none; }
     .header-btn.voice-active { background: #166534; border-color: #86efac; }
     .header-btn.speech-output-enabled { background: #166534; border-color: #86efac; }
@@ -416,6 +417,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       <span class="header-date" id="headerPickSlipDate" hidden></span>
     </div>
     <div class="header-actions">
+      <button id="pendingMasterUpdatesButton" class="header-btn hidden" type="button"
+        aria-controls="pendingMasterUpdates" onclick="openPendingMasterUpdates()">Master updates</button>
+      <span id="pendingMasterUpdatesAnnouncement" class="sr-only" role="status"></span>
       <button class="header-btn" id="voiceModeBtn" type="button" onclick="toggleVoiceMode()">🎙 Start Voice</button>
       <button class="header-btn" id="speechOutputBtn" type="button" onclick="toggleSpeechOutput()" aria-pressed="true" title="Toggle spoken readout">🔊 Read aloud</button>
       <button class="header-btn" onclick="openSortModal()">🔀 Sort</button>
@@ -797,11 +801,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     <section class="card" style="margin-top:10px; border:1px solid #c7d2fe; background:#f8faff;">
       <h3 style="margin:0 0 6px; color:#3730a3;">☁️ Merge Location &amp; Package Master to Google Sheets</h3>
       <p style="margin:0 0 10px; color:#475569; font-size:.84rem;">The merge first saves dated copies of the current Location and Location Package Master tabs, then applies this report while keeping existing rows.</p>
-      <p style="margin:0 0 10px; color:#475569; font-size:.84rem;">Connection is ready. Sign in with the original sheet owner account when prompted.</p>
+      <p style="margin:0 0 10px; color:#475569; font-size:.84rem;">Sign in to Google with the Sheet owner account, then return here to submit the update.</p>
       <label for="locationMergeFile" style="display:block; margin:8px 0 4px; font-size:.82rem; font-weight:600; color:#334155;">Optional: select a generated Unified Location &amp; Package Master (.xlsx)</label>
       <input id="locationMergeFile" type="file" accept=".xlsx,.xls" onchange="updateLocationMergeFileStatus()" style="display:block; max-width:100%; margin-bottom:5px;">
       <small id="locationMergeFileStatus" style="display:block; margin-bottom:8px; color:#64748b; font-size:.75rem;">No file selected. Without a file, the merge uses the current data in this picking session.</small>
       <div style="display:flex; gap:8px; margin-top:9px; flex-wrap:wrap;">
+        <button type="button" class="secondary" onclick="openLocationOwnerSignIn()">Sign in to Google as Sheet owner</button>
         <button type="button" class="start-btn" onclick="mergeLocationPackageMasterToSheet()" style="margin:0;">🔐 Verify owner &amp; merge to sheet</button>
         <button id="retryCompletedMasterUpdate" type="button" class="secondary hidden" onclick="initiateCompletedMasterUpdate(true)">Retry automatic update</button>
       </div>      <p id="locationMergeStatus" role="status" style="margin:8px 0 0; font-size:.78rem; color:#475569;">Endpoint configured. The merge will create dated backups before updating the Sheet.</p>
@@ -809,8 +814,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     <button class="reset-btn" onclick="clearSessionAndReset()">🗑️ Clear Session & Start Fresh</button>
   </div>
 
-  <section id="pendingMasterUpdates" class="card hidden" aria-label="Pending master updates">
+  <section id="pendingMasterUpdates" class="card hidden" aria-label="Pending master updates" tabindex="-1">
     <h3>Pending Location &amp; Package Master updates</h3>
+    <p>Sign in to Google as the Sheet owner, then return here and open the pending update.</p>
+    <button type="button" class="secondary" onclick="openLocationOwnerSignIn()">Sign in to Google as Sheet owner</button>
     <button type="button" class="secondary" onclick="refreshPendingMasterUpdates()">Refresh pending updates</button>
     <p id="pendingMasterUpdateStatus" role="status"></p>
     <ul id="pendingMasterUpdateList"></ul>
@@ -1076,13 +1083,18 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     function setPickerAccess(user, claims = {}) {
       const isAdmin = claims.store_admin === true;
       pickerAdmin = isAdmin;
+      document.getElementById('pendingMasterUpdatesButton').classList.toggle('hidden', !isAdmin);
       document.getElementById('pendingMasterUpdates').classList.toggle('hidden', !isAdmin);
       clearInterval(pendingMasterRefreshTimer);
       if (isAdmin) {
         void refreshPendingMasterUpdates();
         pendingMasterRefreshTimer = setInterval(() => void refreshPendingMasterUpdates(), 60000);
       }
-      else document.getElementById('pendingMasterUpdateList').replaceChildren();
+      else {
+        document.getElementById('pendingMasterUpdateList').replaceChildren();
+        document.getElementById('pendingMasterUpdatesButton').textContent = 'Master updates';
+        document.getElementById('pendingMasterUpdatesAnnouncement').textContent = '';
+      }
       pickerAccess = isAdmin || claims.picking_helper === true;
       cernerAccess = isAdmin || claims.cerner_pick_helper === true;
       cernerAccount = user?.uid || '';
@@ -6179,6 +6191,20 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       form.remove();
     }
 
+    function openLocationOwnerSignIn() {
+      const chooser = new URL('https://accounts.google.com/AccountChooser');
+      chooser.searchParams.set('continue', 'https://myaccount.google.com/');
+      window.open(chooser.href, '_blank', 'noopener,noreferrer');
+    }
+
+    function openPendingMasterUpdates() {
+      if (!pickerAdmin) return;
+      const inbox = document.getElementById('pendingMasterUpdates');
+      inbox.focus();
+      inbox.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      void refreshPendingMasterUpdates();
+    }
+
     let completionUpdateRows;
 
     async function pendingMasterRequest(path = '', options = {}) {
@@ -6237,9 +6263,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         if (pickerAdmin) void refreshPendingMasterUpdates();
         if (rows !== pickList) return;
         status.textContent = queued
-          ? 'Update sent to the admin inbox. Sign in as the Sheet owner to apply it.'
+          ? 'Update sent to the admin inbox. After signing in to Google as the Sheet owner, return to PickHelper to apply it.'
           : 'An update for this session was already sent to the admin inbox.';
-        if (openGoogle && queued) submitLocationMasterUpdate(payload);
+        if (openGoogle && queued) openLocationOwnerSignIn();
       } catch (error) {
         if (completionUpdateRows === rows) completionUpdateRows = null;
         if (rows === pickList) {
@@ -6266,6 +6292,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         if (!pickerAdmin) return;
         list.replaceChildren();
         status.textContent = entries.length ? `${entries.length} awaiting Sheet owner confirmation.` : 'No pending updates.';
+        const badge = document.getElementById('pendingMasterUpdatesButton');
+        const label = entries.length ? `Master updates (${entries.length})` : 'Master updates';
+        if (badge.textContent !== label) {
+          badge.textContent = label;
+          document.getElementById('pendingMasterUpdatesAnnouncement').textContent = status.textContent;
+        }
         for (const entry of entries) {
           const fields = entry.fields;
           const id = entry.name.split('/').pop();
