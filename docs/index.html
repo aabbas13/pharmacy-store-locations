@@ -814,22 +814,6 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     <p id="pendingMasterUpdateStatus" role="status"></p>
     <ul id="pendingMasterUpdateList"></ul>
   </section>
-  <dialog id="masterUpdateRequest">
-    <form id="masterUpdateRequestForm">
-      <h3>Request a master update</h3>
-      <p id="masterUpdateRequestItem"></p>
-      <p>Enter the new values for the fields you want changed.</p>
-      <label>Parent lot (brand) <input name="parentLot" maxlength="100"></label>
-      <label>Location <input name="location" maxlength="100"></label>
-      <label>Pack size <input name="packSize" type="number" min="1" step="1"></label>
-      <label>Carton size <input name="cartonSize" type="number" min="1" step="1"></label>
-      <label>Catch size <input name="catchSize" type="number" min="1" step="1"></label>
-      <label>Strip size <input name="stripSize" type="number" min="1" step="1"></label>
-      <p id="masterUpdateRequestStatus" role="status"></p>
-      <button type="button" onclick="document.getElementById('masterUpdateRequest').close()">Close</button>
-      <button type="submit">Send update to admin</button>
-    </form>
-  </dialog>
 
   <div id="pendingReportModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="pendingReportTitle">
     <div class="modal-content" style="max-width:480px;">
@@ -1092,6 +1076,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     function setPickerAccess(user, claims = {}) {
       const isAdmin = claims.store_admin === true;
       pickerAdmin = isAdmin;
+      pickerAccess = isAdmin || claims.picking_helper === true;
+      cernerAccess = isAdmin || claims.cerner_pick_helper === true;
       document.getElementById('pendingMasterUpdatesButton').classList.toggle('hidden', !isAdmin);
       document.getElementById('pendingMasterUpdates').classList.toggle('hidden', !isAdmin);
       clearInterval(pendingMasterRefreshTimer);
@@ -1104,8 +1090,6 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         document.getElementById('pendingMasterUpdatesButton').textContent = 'Master updates';
         document.getElementById('pendingMasterUpdatesAnnouncement').textContent = '';
       }
-      pickerAccess = isAdmin || claims.picking_helper === true;
-      cernerAccess = isAdmin || claims.cerner_pick_helper === true;
       cernerAccount = user?.uid || '';
       cernerState = { lines: [], recent: {} };
       try {
@@ -2546,11 +2530,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       const btnTable = document.getElementById('btnTableView');
 
       if (viewMode === 'single') {
-        singleCard.classList.remove('hidden');
+        singleCard.classList.toggle('hidden', !pickList.length);
         tableCard.classList.add('hidden');
         btnSingle.classList.add('active');
         btnTable.classList.remove('active');
-        renderCurrentItem();
+        if (pickList.length) renderCurrentItem();
       } else {
         singleCard.classList.add('hidden');
         tableCard.classList.remove('hidden');
@@ -6806,5 +6790,21 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       }
     })();
   </script>
+  <dialog id="masterUpdateRequest">
+    <form id="masterUpdateRequestForm">
+      <h3>Request a master update</h3>
+      <p id="masterUpdateRequestItem"></p>
+      <p>Enter the new values for the fields you want changed.</p>
+      <label>Parent lot (brand) <input name="parentLot" maxlength="100"></label>
+      <label>Location <input name="location" maxlength="100"></label>
+      <label>Pack size <input name="packSize" type="number" min="1" step="1"></label>
+      <label>Carton size <input name="cartonSize" type="number" min="1" step="1"></label>
+      <label>Catch size <input name="catchSize" type="number" min="1" step="1"></label>
+      <label>Strip size <input name="stripSize" type="number" min="1" step="1"></label>
+      <p id="masterUpdateRequestStatus" role="status"></p>
+      <button type="button" onclick="document.getElementById('masterUpdateRequest').close()">Close</button>
+      <button type="submit">Send update to admin</button>
+    </form>
+  </dialog>
 </body>
 </html>
