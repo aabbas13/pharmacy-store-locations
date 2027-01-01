@@ -799,17 +799,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     <button class="export-loc-btn" onclick="exportLocationDatabaseExcel()">📍 Export Updated Location File</button>
     <button class="export-pkg-btn" onclick="exportUnifiedMasterExcel()">📍📦 Export Unified Location &amp; Package Master</button>
     <section class="card" style="margin-top:10px; border:1px solid #c7d2fe; background:#f8faff;">
-      <h3 style="margin:0 0 6px; color:#3730a3;">☁️ Merge Location &amp; Package Master to Google Sheets</h3>
-      <p style="margin:0 0 10px; color:#475569; font-size:.84rem;">The merge first saves dated copies of the current Location and Location Package Master tabs, then applies this report while keeping existing rows.</p>
-      <p style="margin:0 0 10px; color:#475569; font-size:.84rem;">Sign in to Google with the Sheet owner account, then return here to submit the update.</p>
-      <label for="locationMergeFile" style="display:block; margin:8px 0 4px; font-size:.82rem; font-weight:600; color:#334155;">Optional: select a generated Unified Location &amp; Package Master (.xlsx)</label>
-      <input id="locationMergeFile" type="file" accept=".xlsx,.xls" onchange="updateLocationMergeFileStatus()" style="display:block; max-width:100%; margin-bottom:5px;">
-      <small id="locationMergeFileStatus" style="display:block; margin-bottom:8px; color:#64748b; font-size:.75rem;">No file selected. Without a file, the merge uses the current data in this picking session.</small>
-      <div style="display:flex; gap:8px; margin-top:9px; flex-wrap:wrap;">
-        <button type="button" class="secondary" onclick="openLocationOwnerSignIn()">Sign in to Google as Sheet owner</button>
-        <button type="button" class="start-btn" onclick="mergeLocationPackageMasterToSheet()" style="margin:0;">🔐 Verify owner &amp; merge to sheet</button>
-        <button id="retryCompletedMasterUpdate" type="button" class="secondary hidden" onclick="initiateCompletedMasterUpdate(true)">Retry automatic update</button>
-      </div>      <p id="locationMergeStatus" role="status" style="margin:8px 0 0; font-size:.78rem; color:#475569;">Endpoint configured. The merge will create dated backups before updating the Sheet.</p>
+      <h3 style="margin:0 0 6px; color:#3730a3;">Location &amp; Package Master update</h3>
+      <p id="locationMergeStatus" role="status" style="margin:8px 0 0; font-size:.78rem; color:#475569;">Finish picking to send the update to the admin inbox.</p>
+      <button id="retryCompletedMasterUpdate" type="button" class="secondary hidden" onclick="initiateCompletedMasterUpdate()">Retry sending to admin</button>
     </section>
     <button class="reset-btn" onclick="clearSessionAndReset()">🗑️ Clear Session & Start Fresh</button>
   </div>
@@ -977,7 +969,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       <summary>Session and master tools</summary>
       <div class="picker-main-actions">
         <button type="button" class="secondary" onclick="newCernerSession()">New Session</button>
-        <button type="button" class="secondary" onclick="mergeLocationPackageMasterToSheet('cerner')">Update master through Google Script</button>
+        <button type="button" class="secondary" onclick="mergeCernerMasterToSheet()">Update master through Google Script</button>
       </div>
       <small id="cernerMergeStatus" role="status"></small>
     </details>
@@ -1785,7 +1777,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             renderCurrentItem();
           }
           renderSummaryTable();
-          if (pickList.every(item => item.itemPicked)) void initiateCompletedMasterUpdate(false);
+          if (pickList.every(item => item.itemPicked)) void initiateCompletedMasterUpdate();
         }
         livePickingStatus('Live session · confirmed picks synced');
       } catch {
@@ -4946,7 +4938,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       updateStatusBadge();
       renderSummaryTable();
       placementUpdateRequired = false;
-      if (pickList.every(row => row.itemPicked)) void initiateCompletedMasterUpdate(true);
+      if (pickList.every(row => row.itemPicked)) void initiateCompletedMasterUpdate();
       if (stillOnItem) navigateNextPending();
     }
 
@@ -6072,14 +6064,6 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     }
 
     const LOCATION_MERGE_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyUjnx-qCnlWy4cl6lGC0aFekKN2zUvm6ljz05Z3smUKLTwn4BblSK1KlAMK4OfLy0U8A/exec';
-    function updateLocationMergeFileStatus() {
-      const file = document.getElementById('locationMergeFile')?.files?.[0];
-      const note = document.getElementById('locationMergeFileStatus');
-      if (note) note.textContent = file
-        ? `Selected ${file.name}. The helper will read the unified table locally before sending it for owner verification.`
-        : 'No file selected. Without a file, the merge uses the current data in this picking session.';
-    }
-
     function canonicalMergeHeader(value) {
       const key = String(value == null ? '' : value).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
       if (['item', 'itemcode', 'itemnumber', 'code'].includes(key)) return 'itemnumber';
@@ -6089,90 +6073,37 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       return key;
     }
 
-    async function readUploadedLocationPackageReport(file) {
-      const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: false });
-      for (const sheetName of workbook.SheetNames) {
-        const matrix = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: '', raw: false });
-        for (let headerRow = 0; headerRow < Math.min(matrix.length, 30); headerRow++) {
-          const headers = (matrix[headerRow] || []).map(value => String(value == null ? '' : value).trim());
-          const canonical = headers.map(canonicalMergeHeader);
-          if (!canonical.includes('itemnumber') || !canonical.includes('location') ||
-              !canonical.includes('itemdescription') || !canonical.includes('parentlot')) continue;
-          const codeColumn = canonical.indexOf('itemnumber');
-          const records = matrix.slice(headerRow + 1)
-            .filter(row => row && String(row[codeColumn] == null ? '' : row[codeColumn]).trim() !== '')
-            .map(row => Object.fromEntries(headers.map((header, index) => [header || `Column ${index + 1}`, row[index] == null ? '' : row[index]])));
-          if (!records.length) throw new Error(`The matching table in “${sheetName}” has headers but no item rows.`);
-          return { sheetName, headers, records };
-        }
-      }
-      throw new Error('No worksheet has the required Item Number, Item Description, Parent Lot (Brand), and Location columns. Export the Unified Location & Package Master from the helper, then select that .xlsx file.');
-    }
-
-    async function mergeLocationPackageMasterToSheet(source = 'picker') {
-      const isCerner = source === 'cerner';
-      if (isCerner && !cernerAccess) return;
-      const endpoint = LOCATION_MERGE_ENDPOINT;
-      const status = document.getElementById(isCerner ? 'cernerMergeStatus' : 'locationMergeStatus');
-      const setStatus = (message, color) => { status.textContent = message; status.style.color = color; };
-      if (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec(?:\?.*)?$/.test(endpoint)) {
-        setStatus('The merge endpoint is not configured. Reload the helper and try again.', '#b42318');
+    function mergeCernerMasterToSheet() {
+      if (!cernerAccess) return;
+      const status = document.getElementById('cernerMergeStatus');
+      const packages = Object.values(cernerState.masterUpdates || {}).map(config => ({
+        'Item Number': config.code,
+        'Item Description': config.name || '',
+        'Parent Lot (Brand)': config.parentLot || '',
+        'Location': '',
+        'Pack Size (Units/Pk)': config.packSize || '',
+        'Carton Size (Pks/Ctn)': config.cartonSize || '',
+        'Catch Size (Pks/Ctch)': config.catchSize || '',
+        'Strip Size (Units/Strip)': config.stripSize || ''
+      }));
+      if (!packages.length) {
+        status.textContent = 'Review and edit a package size before updating the master.';
+        status.style.color = '#b42318';
         return;
       }
-
-      let locationHeaders, locationRows, packageRows, sourceDescription;
-      try {
-        const selectedFile = document.getElementById('locationMergeFile')?.files?.[0];
-        if (isCerner) {
-          packageRows = Object.values(cernerState.masterUpdates || {}).map(config => ({
-            'Item Number': config.code,
-            'Item Description': config.name || '',
-            'Parent Lot (Brand)': config.parentLot || '',
-            'Location': '',
-            'Pack Size (Units/Pk)': config.packSize || '',
-            'Carton Size (Pks/Ctn)': config.cartonSize || '',
-            'Catch Size (Pks/Ctch)': config.catchSize || '',
-            'Strip Size (Units/Strip)': config.stripSize || ''
-          }));
-          if (!packageRows.length) throw new Error('Review and edit a package size before updating the master.');
-          locationHeaders = ['Item Number'];
-          locationRows = [...new Set(packageRows.map(row => row['Item Number']))].map(code => ({ 'Item Number': code }));
-          sourceDescription = 'Cerner package changes';
-        } else if (selectedFile) {
-          setStatus(`Reading ${selectedFile.name} in this browser…`, '#3730a3');
-          const imported = await readUploadedLocationPackageReport(selectedFile);
-          locationHeaders = imported.headers;
-          locationRows = imported.records;
-          packageRows = imported.records;
-          sourceDescription = `${selectedFile.name} — sheet “${imported.sheetName}”`;
-        } else {
-          if (!locationMasterRows.length || !locationMasterHeaders.length) throw new Error('Load the current Google Sheet Location Master first, or select a generated Unified Location & Package Master .xlsx file.');
-          locationHeaders = locationMasterHeaders;
-          locationRows = buildUpdatedLocationExportRows();
-          packageRows = buildUnifiedLocationPackageRows();
-          sourceDescription = 'current picking session';
-        }
-      } catch (error) {
-        setStatus(error.message || String(error), '#b42318');
-        return;
-      }
-
-      if (!locationRows.length || !packageRows.length) {
-        setStatus('The selected source needs both location rows and package rows before it can be merged.', '#b42318');
-        return;
-      }
-      const summary = `${locationRows.length.toLocaleString()} location rows and ${packageRows.length.toLocaleString()} package rows from ${sourceDescription}`;
+      const locations = [...new Set(packages.map(row => row['Item Number']))].map(code => ({ 'Item Number': code }));
+      const summary = `${locations.length.toLocaleString()} location rows and ${packages.length.toLocaleString()} package rows from Cerner package changes`;
       if (!confirm(`Continue with ${summary}? The merge will back up the current tabs in a separate workbook. Only the original sheet owner’s Google account can approve the write.`)) return;
-      const payload = {
+      status.textContent = `Opening Google sign-in and sending ${summary} for owner verification…`;
+      status.style.color = '#3730a3';
+      submitLocationMasterUpdate({
         version: 1,
         generatedAt: new Date().toISOString(),
         locationSheetName: locationMasterSheetName || 'Locations',
-        locationHeaders,
-        locations: locationRows,
-        packages: packageRows
-      };
-      setStatus(`Opening Google sign-in and sending ${summary} for owner verification…`, '#3730a3');
-      submitLocationMasterUpdate(payload);
+        locationHeaders: ['Item Number'],
+        locations,
+        packages
+      });
     }
 
     function submitLocationMasterUpdate(payload) {
@@ -6221,7 +6152,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       return response.json();
     }
 
-    async function initiateCompletedMasterUpdate(openGoogle) {
+    async function initiateCompletedMasterUpdate() {
       const rows = pickList;
       if (!rows.length || rows === completionUpdateRows || rows.some(item => !item.itemPicked)) return;
       completionUpdateRows = rows;
@@ -6263,9 +6194,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         if (pickerAdmin) void refreshPendingMasterUpdates();
         if (rows !== pickList) return;
         status.textContent = queued
-          ? 'Update sent to the admin inbox. After signing in to Google as the Sheet owner, return to PickHelper to apply it.'
+          ? 'Update sent to the admin inbox for review.'
           : 'An update for this session was already sent to the admin inbox.';
-        if (openGoogle && queued) openLocationOwnerSignIn();
       } catch (error) {
         if (completionUpdateRows === rows) completionUpdateRows = null;
         if (rows === pickList) {
