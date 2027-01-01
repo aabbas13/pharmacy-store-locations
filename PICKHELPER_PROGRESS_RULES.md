@@ -57,7 +57,8 @@ match /pickerMasterUpdates/{id} {
   function pickHelperCanSubmit() {
     return isStoreAdmin() || (request.auth != null
       && request.auth.token.get('must_change_password', false) != true
-      && request.auth.token.get('picking_helper', false) == true);
+      && (request.auth.token.get('picking_helper', false) == true
+          || request.auth.token.get('cerner_pick_helper', false) == true));
   }
   allow get, list: if isStoreAdmin();
   allow create: if pickHelperCanSubmit()
@@ -77,4 +78,4 @@ match /pickerMasterUpdates/{id} {
 }
 ```
 
-The admin inbox stores each completed session's proposed rows while Google owner sign-in and approval are pending. After verifying success on the Apps Script result page, an admin can mark the request applied. The current Apps Script response does not automatically clear the inbox.
+The admin inbox stores proposed rows from completed and unfinished picks, Cerner, Item Search, and Double Check while Google owner sign-in and approval are pending. After verifying success on the Apps Script result page, an admin can mark the request applied. The current Apps Script response does not automatically clear the inbox.

@@ -801,7 +801,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     <section class="card" style="margin-top:10px; border:1px solid #c7d2fe; background:#f8faff;">
       <h3 style="margin:0 0 6px; color:#3730a3;">Location &amp; Package Master update</h3>
       <p id="locationMergeStatus" role="status" style="margin:8px 0 0; font-size:.78rem; color:#475569;">Finish picking to send the update to the admin inbox.</p>
-      <button id="retryCompletedMasterUpdate" type="button" class="secondary hidden" onclick="initiateCompletedMasterUpdate()">Retry sending to admin</button>
+      <button id="sendPickerMasterUpdate" type="button" class="secondary" onclick="sendPickerMasterUpdate()">Send update to admin</button>
     </section>
     <button class="reset-btn" onclick="clearSessionAndReset()">🗑️ Clear Session & Start Fresh</button>
   </div>
@@ -814,6 +814,22 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     <p id="pendingMasterUpdateStatus" role="status"></p>
     <ul id="pendingMasterUpdateList"></ul>
   </section>
+  <dialog id="masterUpdateRequest">
+    <form id="masterUpdateRequestForm">
+      <h3>Request a master update</h3>
+      <p id="masterUpdateRequestItem"></p>
+      <p>Enter the new values for the fields you want changed.</p>
+      <label>Parent lot (brand) <input name="parentLot" maxlength="100"></label>
+      <label>Location <input name="location" maxlength="100"></label>
+      <label>Pack size <input name="packSize" type="number" min="1" step="1"></label>
+      <label>Carton size <input name="cartonSize" type="number" min="1" step="1"></label>
+      <label>Catch size <input name="catchSize" type="number" min="1" step="1"></label>
+      <label>Strip size <input name="stripSize" type="number" min="1" step="1"></label>
+      <p id="masterUpdateRequestStatus" role="status"></p>
+      <button type="button" onclick="document.getElementById('masterUpdateRequest').close()">Close</button>
+      <button type="submit">Send update to admin</button>
+    </form>
+  </dialog>
 
   <div id="pendingReportModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="pendingReportTitle">
     <div class="modal-content" style="max-width:480px;">
@@ -969,7 +985,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       <summary>Session and master tools</summary>
       <div class="picker-main-actions">
         <button type="button" class="secondary" onclick="newCernerSession()">New Session</button>
-        <button type="button" class="secondary" onclick="mergeCernerMasterToSheet()">Update master through Google Script</button>
+        <button type="button" class="secondary" onclick="sendCernerMasterUpdate(this)">Send update to admin</button>
       </div>
       <small id="cernerMergeStatus" role="status"></small>
     </details>
@@ -1049,6 +1065,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       </details>
       <div class="checktitle">Check all report details against the item and slip</div>
       <button class="match" id="matchAllBtn" type="button" style="width:100%;margin:8px 0 12px;min-height:48px;font-weight:800">✓ Match all details</button>
+      <button id="dcRequestMasterUpdate" type="button" class="secondary">Request master update</button>
       <label class="fieldlabel" for="lineComment">Comments or issues (optional)</label>
       <textarea class="field" id="lineComment" rows="3" maxlength="500" placeholder="Record any discrepancy or useful detail for this line"></textarea>
       <label class="fieldlabel">Checked by</label><div class="field" id="checkerDisplay" aria-live="polite">—</div>
@@ -1138,14 +1155,6 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     let locationMasterSheetName = 'Store Locations';
     let locationSearchRows = [];
     let itemSearchCatalog = [];
-    const HMC_UPDATE_FORM_URL = 'https://docs.google.com/forms/d/e/1FAIpQLSeDZEWyMPvZQkwuxotxHABTh4tuamn6Y_jaqrHZNYsV6OQMdw/viewform';
-    const HMC_UPDATE_FORM_ENTRIES = {
-      requester: 784746879, itemNumber: 94052109, itemDescription: 1281449298, parentLot: 339679408,
-      currentLocation: 89652224, currentPackSize: 2008796926, currentCartonSize: 1242427296,
-      currentCatchSize: 1719308592, currentStripSize: 484576827, fieldsToUpdate: 1253145424,
-      proposedLocation: 41379104, proposedPackSize: 65707480, proposedCartonSize: 397314343,
-      proposedCatchSize: 702863771, proposedStripSize: 1396746267, reason: 895361566
-    };
     let pickedPlacementLocation = '';
     let confirmedPickCount = 0;
     let placementUpdateRequired = false;
@@ -1526,21 +1535,45 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       window.speechSynthesis.speak(utterance);
     }
 
-    function openLocationUpdateForm(item) {
-      const pkg = item.package || getPackageConfig(item) || {};
-      const values = {
-        requester: pickedByIdentity?.display || '', itemNumber: item.code, itemDescription: item.name || '', parentLot: item.parentLot || '',
-        currentLocation: item.location || '', currentPackSize: pkg.packSize ?? '',
-        currentCartonSize: pkg.cartonSize ?? '', currentCatchSize: pkg.catchSize ?? '', currentStripSize: pkg.stripSize ?? '',
-        proposedLocation: item.location || '', proposedPackSize: pkg.packSize ?? '',
-        proposedCartonSize: pkg.cartonSize ?? '', proposedCatchSize: pkg.catchSize ?? '', proposedStripSize: pkg.stripSize ?? ''
+    function openLocationUpdateForm(item, source = 'Item Search') {
+      if (!item?.code) return;
+      const dialog = document.getElementById('masterUpdateRequest');
+      const form = document.getElementById('masterUpdateRequestForm');
+      const status = document.getElementById('masterUpdateRequestStatus');
+      form.reset();
+      form.elements.namedItem('parentLot').value = item.parentLot || '';
+      status.textContent = '';
+      document.getElementById('masterUpdateRequestItem').textContent = `${item.code} · ${item.name || ''} · ${item.parentLot || item.lot || ''}`;
+      form.onsubmit = async event => {
+        event.preventDefault();
+        const button = form.querySelector('[type=submit]');
+        button.disabled = true;
+        try {
+          const values = new FormData(form);
+          const location = values.get('location').trim();
+          const packageRow = { 'Item Number': item.code, 'Item Description': item.name || '', 'Parent Lot (Brand)': values.get('parentLot').trim() };
+          const fields = {
+            packSize: 'Pack Size (Units/Pk)', cartonSize: 'Carton Size (Pks/Ctn)',
+            catchSize: 'Catch Size (Pks/Ctch)', stripSize: 'Strip Size (Units/Strip)'
+          };
+          for (const [name, header] of Object.entries(fields)) {
+            if (values.get(name)) packageRow[header] = Number(values.get(name));
+          }
+          if (!location && Object.keys(packageRow).length === 3) throw new Error('Enter at least one proposed change.');
+          if (location) packageRow.Location = location;
+          const locationRow = { 'Item Number': item.code };
+          if (location) locationRow.Location = location;
+          const queued = await queueMasterUpdate({
+            locationHeaders: Object.keys(locationRow), locations: [locationRow], packages: [packageRow]
+          }, `${source} · ${item.code}`, '', 1);
+          status.textContent = queued ? 'Update sent to the admin inbox.' : 'This update was already sent.';
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          button.disabled = false;
+        }
       };
-      const query = new URLSearchParams({ usp: 'pp_url' });
-      Object.entries(values).forEach(([key, value]) => {
-        const entryId = HMC_UPDATE_FORM_ENTRIES[key];
-        if (entryId && value !== undefined && value !== null && String(value) !== '') query.append(`entry.${entryId}`, String(value));
-      });
-      window.open(`${HMC_UPDATE_FORM_URL}?${query.toString()}`, '_blank', 'noopener');
+      dialog.showModal();
     }
 
     function searchItemsBySuffix(rawQuery, speakUnique = true) {
@@ -6073,7 +6106,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       return key;
     }
 
-    function mergeCernerMasterToSheet() {
+    async function sendCernerMasterUpdate(button) {
       if (!cernerAccess) return;
       const status = document.getElementById('cernerMergeStatus');
       const packages = Object.values(cernerState.masterUpdates || {}).map(config => ({
@@ -6092,18 +6125,18 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         return;
       }
       const locations = [...new Set(packages.map(row => row['Item Number']))].map(code => ({ 'Item Number': code }));
-      const summary = `${locations.length.toLocaleString()} location rows and ${packages.length.toLocaleString()} package rows from Cerner package changes`;
-      if (!confirm(`Continue with ${summary}? The merge will back up the current tabs in a separate workbook. Only the original sheet owner’s Google account can approve the write.`)) return;
-      status.textContent = `Opening Google sign-in and sending ${summary} for owner verification…`;
-      status.style.color = '#3730a3';
-      submitLocationMasterUpdate({
-        version: 1,
-        generatedAt: new Date().toISOString(),
-        locationSheetName: locationMasterSheetName || 'Locations',
-        locationHeaders: ['Item Number'],
-        locations,
-        packages
-      });
+      button.disabled = true;
+      try {
+        const queued = await queueMasterUpdate({ locationHeaders: ['Item Number'], locations, packages },
+          'Cerner Pick Helper', '', packages.length);
+        status.textContent = queued ? 'Update sent to the admin inbox.' : 'These changes were already sent.';
+        status.style.color = '#167344';
+      } catch (error) {
+        status.textContent = error.message;
+        status.style.color = '#b42318';
+      } finally {
+        button.disabled = false;
+      }
     }
 
     function submitLocationMasterUpdate(payload) {
@@ -6140,7 +6173,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
     async function pendingMasterRequest(path = '', options = {}) {
       const user = firebase.auth().currentUser;
-      if (!pickerAccess || !user) throw new Error('Sign in to PickHelper first.');
+      if ((!pickerAccess && !cernerAccess) || !user) throw new Error('Sign in to PickHelper first.');
       const project = encodeURIComponent(firebase.app().options.projectId);
       const response = await fetch(`https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents/pickerMasterUpdates${path}`, {
         ...options,
@@ -6152,15 +6185,45 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       return response.json();
     }
 
-    async function initiateCompletedMasterUpdate() {
+    function initiateCompletedMasterUpdate() {
+      return sendPickerMasterUpdate(false);
+    }
+
+    async function queueMasterUpdate(data, identifier, moveOrder, itemCount, signature) {
+      const completedAt = new Date().toISOString();
+      const payload = { version: 1, generatedAt: completedAt, locationSheetName: locationMasterSheetName || 'Locations', ...data };
+      const encoded = await encodePickingProgress(JSON.stringify(payload));
+      if (encoded.length > 950000) throw new Error('The update is too large for the admin inbox. Export the master workbook for manual review.');
+      const user = firebase.auth().currentUser;
+      const identity = signature || JSON.stringify([user?.uid, identifier, data]);
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
+      const id = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+      const queued = await pendingMasterRequest('?documentId=' + id, {
+        method: 'POST',
+        body: JSON.stringify({ fields: {
+          payload: { stringValue: encoded },
+          session: { stringValue: String(identifier).slice(0, 180) },
+          moveOrder: { stringValue: String(moveOrder).slice(0, 180) },
+          picker: { stringValue: String(pickedByIdentity?.display || user?.displayName || user?.email || '').slice(0, 180) },
+          completedAt: { timestampValue: completedAt },
+          itemCount: { integerValue: String(itemCount) },
+          resolved: { booleanValue: false }
+        } })
+      });
+      if (pickerAdmin) void refreshPendingMasterUpdates();
+      return queued;
+    }
+
+    async function sendPickerMasterUpdate(manual = true) {
       const rows = pickList;
-      if (!rows.length || rows === completionUpdateRows || rows.some(item => !item.itemPicked)) return;
-      completionUpdateRows = rows;
+      const complete = rows.length > 0 && rows.every(item => item.itemPicked);
+      if (!rows.length || (!manual && (!complete || rows === completionUpdateRows))) return;
+      const button = document.getElementById('sendPickerMasterUpdate');
+      if (button.disabled) return;
+      button.disabled = true;
+      if (complete) completionUpdateRows = rows;
       const status = document.getElementById('locationMergeStatus');
-      const retry = document.getElementById('retryCompletedMasterUpdate');
-      retry.classList.add('hidden');
       try {
-        const completedAt = new Date().toISOString();
         const locationHeaders = locationMasterHeaders.length ? locationMasterHeaders : ['Item Code', 'Location'];
         const codeHeader = locationHeaders.find(header => canonicalMergeHeader(header) === 'itemnumber');
         const itemCodes = new Set(rows.map(item => String(item.code).trim()));
@@ -6173,25 +6236,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         }
         const identifier = sessionId || moveOrderNum;
         const sharedId = livePicking?.rows === rows ? livePicking.id : '';
-        const signature = sharedId || JSON.stringify([identifier, pickSlipDate, rows.map(item => [item.reportId, item.line, item.code, item.lot]).sort()]);
-        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(signature));
-        const id = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-        const payload = { version: 1, generatedAt: completedAt, locationSheetName: locationMasterSheetName || 'Locations', locationHeaders, locations, packages };
-        const encoded = await encodePickingProgress(JSON.stringify(payload));
-        if (encoded.length > 950000) throw new Error('The update is too large for the admin inbox. Export the master workbook for manual review.');
-        const queued = await pendingMasterRequest('?documentId=' + id, {
-          method: 'POST',
-          body: JSON.stringify({ fields: {
-            payload: { stringValue: encoded },
-            session: { stringValue: String(identifier).slice(0, 180) },
-            moveOrder: { stringValue: String(moveOrderNum).slice(0, 180) },
-            picker: { stringValue: String(pickedByIdentity?.display || '').slice(0, 180) },
-            completedAt: { timestampValue: completedAt },
-            itemCount: { integerValue: String(rows.length) },
-            resolved: { booleanValue: false }
-          } })
-        });
-        if (pickerAdmin) void refreshPendingMasterUpdates();
+        const signature = complete
+          ? sharedId || JSON.stringify([identifier, pickSlipDate, rows.map(item => [item.reportId, item.line, item.code, item.lot]).sort()])
+          : undefined;
+        const queued = await queueMasterUpdate({ locationHeaders, locations, packages },
+          complete ? identifier : `${identifier} · unfinished`, moveOrderNum, rows.length, signature);
         if (rows !== pickList) return;
         status.textContent = queued
           ? 'Update sent to the admin inbox for review.'
@@ -6199,8 +6248,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       } catch (error) {
         if (completionUpdateRows === rows) completionUpdateRows = null;
         if (rows === pickList) {
-          retry.classList.remove('hidden');
-          status.textContent = 'Automatic update could not be queued. ' + error.message;
+          status.textContent = 'Update could not be queued. ' + error.message;
+        }
+      } finally {
+        button.disabled = false;
+        if (!complete && rows === pickList && rows.every(item => item.itemPicked)) {
+          void initiateCompletedMasterUpdate();
         }
       }
     }
@@ -6313,6 +6366,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     $('newReportBtn').onclick = newReport;
     $('speakBtn').onclick = speakCurrent;
     $('matchAllBtn').onclick = matchAllDetails;
+    $('dcRequestMasterUpdate').onclick = () => openLocationUpdateForm(session?.rows[current], 'Double Check');
     $('readLocationBtn').onclick = () => speakDoubleCheckLocation();
     $('confirmLocationBtn').onclick = confirmDoubleCheckLocation;
     $('confirmLotStepBtn').onclick = confirmDoubleCheckLot;
