@@ -167,6 +167,68 @@ def firebase_update_password(id_token: str, new_password: str) -> dict:
     return response.json()
 
 
+def complete_required_password_change(id_token: str, new_password: str) -> None:
+    app = get_firebase_admin_app()
+    decoded = firebase_auth.verify_id_token(id_token, check_revoked=True, app=app)
+    user = firebase_auth.get_user(decoded["uid"], app=app)
+    claims = dict(user.custom_claims or {})
+    if not claims.get("must_change_password") or len(new_password) < 8:
+        raise ValueError("No valid temporary password change is pending.")
+    firebase_update_password(id_token, new_password)
+    claims.pop("must_change_password", None)
+    firebase_auth.set_custom_user_claims(user.uid, claims, app=app)
+    firebase_auth.revoke_refresh_tokens(user.uid, app=app)
+
+
+def serve_picker_password_change() -> None:
+    nonce = st.query_params.get("challenge", "")
+    if not re.fullmatch(r"[a-f0-9-]{36}", nonce):
+        st.stop()
+    st.write("Completing your PickHelper password change…")
+    bridge = st.components.v2.component(
+        name="picker_password_change_bridge",
+        html="<span></span>",
+        js="""
+          export default function({ data, setTriggerValue }) {
+            const host = window.top;
+            const picker = host.opener;
+            if (!picker) return;
+            const origin = "https://aabbas13.github.io";
+            const send = (type, extra = {}) => picker.postMessage(
+              { type, challenge: data.challenge, ...extra }, origin
+            );
+            if (data.result) {
+              send("picker-password-result", { success: data.result === "success" });
+              return;
+            }
+            const receive = event => {
+              if (event.origin !== origin || event.source !== picker ||
+                  event.data?.type !== "picker-password-change" ||
+                  event.data.challenge !== data.challenge) return;
+              host.removeEventListener("message", receive);
+              setTriggerValue("request", { token: event.data.token, password: event.data.password });
+            };
+            host.addEventListener("message", receive);
+            send("picker-password-ready");
+            return () => host.removeEventListener("message", receive);
+          }
+        """,
+    )
+    result = st.session_state.get("picker_password_bridge_result")
+    response = bridge(
+        data={"challenge": nonce, "result": result},
+        key="picker_password_change",
+        on_request_change=lambda: None,
+    )
+    if not result and (request := getattr(response, "request", None)):
+        try:
+            complete_required_password_change(request["token"], request["password"])
+            st.session_state["picker_password_bridge_result"] = "success"
+        except (requests.RequestException, KeyError, ValueError, firebase_admin.exceptions.FirebaseError):
+            st.session_state["picker_password_bridge_result"] = "error"
+        st.rerun()
+
+
 def queue_password_change(result: dict, email: str) -> None:
     st.session_state["password_change_id_token"] = result["idToken"]
     st.session_state["password_change_refresh_token"] = result["refreshToken"]
@@ -719,6 +781,10 @@ def require_firebase_user() -> None:
         st.error("This account is not enabled for the mobile app. Contact the administrator.")
         st.stop()
 
+
+if st.query_params.get("view") == "picker-password-change":
+    serve_picker_password_change()
+    st.stop()
 
 restore_browser_auth_session()
 

@@ -6601,8 +6601,50 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         }
       }
 
-      function passwordChangedOnThisDevice(uid) {
-        return localStorage.getItem(`hmc_picker_password_changed_${uid}`) === "1";
+      function changeTemporaryPassword(user, password) {
+        const challenge = crypto.randomUUID();
+        const bridge = new URL(storeMobileAppUrl);
+        bridge.searchParams.set("view", "picker-password-change");
+        bridge.searchParams.set("challenge", challenge);
+        const popup = window.open(bridge.href, "_blank", "popup,width=520,height=460");
+        if (!popup) return Promise.reject(new Error("Allow pop-ups for PickHelper and try again."));
+
+        return new Promise((resolve, reject) => {
+          let receiver;
+          const close = () => {
+            clearTimeout(timeout);
+            clearInterval(closed);
+            window.removeEventListener("message", receive);
+            popup.close();
+          };
+          const receive = async event => {
+            if (event.origin !== bridge.origin || event.data?.challenge !== challenge) return;
+            if (event.data.type === "picker-password-ready" && !receiver) {
+              receiver = event.source;
+              try {
+                const token = await user.getIdToken();
+                receiver.postMessage({ type: "picker-password-change", challenge, token, password }, bridge.origin);
+              } catch (error) {
+                close();
+                reject(error);
+              }
+            } else if (event.data.type === "picker-password-result" && event.source === receiver) {
+              close();
+              if (event.data.success) resolve();
+              else reject(new Error("Could not complete the password change. Sign in again and retry."));
+            }
+          };
+          const timeout = setTimeout(() => {
+            close();
+            reject(new Error("The password service did not respond. Try again."));
+          }, 90000);
+          const closed = setInterval(() => {
+            if (!popup.closed) return;
+            close();
+            reject(new Error("The password change window was closed."));
+          }, 500);
+          window.addEventListener("message", receive);
+        });
       }
 
       function setLoginMode() {
@@ -6688,7 +6730,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
                 await auth.signOut();
                 return;
               }
-              if (tokenResult.claims.must_change_password && !passwordChangedOnThisDevice(user.uid)) {
+              if (tokenResult.claims.must_change_password) {
                 clearPickingSession();
                 gate.hidden = false;
                 document.documentElement.classList.add("auth-locked");
@@ -6742,15 +6784,14 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           changeButton.disabled = true;
           showError("Updating your password…");
           try {
-            await user.updatePassword(newPassword);
-            localStorage.setItem(`hmc_picker_password_changed_${user.uid}`, "1");
+            await changeTemporaryPassword(user, newPassword);
             passwordChangeForm.reset();
-            unlockPicker(user, (await user.getIdTokenResult()).claims, auth);
+            await auth.signInWithEmailAndPassword(user.email, newPassword);
           } catch (error) {
             console.error("Picker first-password change failed:", error);
             const detail = error && error.code === "auth/requires-recent-login"
               ? "Your sign-in expired. Sign in again with your temporary password, then change it."
-              : "Could not change the password. Check the password and internet connection.";
+              : error.code ? "Could not change the password. Check the password and internet connection." : error.message;
             showError(detail, true);
           } finally {
             changeButton.disabled = false;
