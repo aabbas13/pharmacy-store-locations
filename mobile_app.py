@@ -205,12 +205,12 @@ def serve_picker_password_change() -> None:
               if (event.origin !== origin || event.source !== picker ||
                   event.data?.type !== "picker-password-change" ||
                   event.data.challenge !== data.challenge) return;
-              host.removeEventListener("message", receive);
+              window.removeEventListener("message", receive);
               setTriggerValue("request", { token: event.data.token, password: event.data.password });
             };
-            host.addEventListener("message", receive);
+            window.addEventListener("message", receive);
             send("picker-password-ready");
-            return () => host.removeEventListener("message", receive);
+            return () => window.removeEventListener("message", receive);
           }
         """,
     )
