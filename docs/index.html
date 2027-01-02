@@ -1075,9 +1075,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
     function setPickerAccess(user, claims = {}) {
       const isAdmin = claims.store_admin === true;
+      const isStoreKeeper = claims.store_keeper === true;
       pickerAdmin = isAdmin;
-      pickerAccess = isAdmin || claims.picking_helper === true;
-      cernerAccess = isAdmin || claims.cerner_pick_helper === true;
+      pickerAccess = isAdmin || isStoreKeeper || claims.picking_helper === true;
+      cernerAccess = isAdmin || isStoreKeeper || claims.cerner_pick_helper === true;
       document.getElementById('pendingMasterUpdatesButton').classList.toggle('hidden', !isAdmin);
       document.getElementById('pendingMasterUpdates').classList.toggle('hidden', !isAdmin);
       clearInterval(pendingMasterRefreshTimer);
@@ -6681,7 +6682,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             try {
               const tokenResult = await user.getIdTokenResult();
               const claims = tokenResult.claims;
-              if (![claims.store_admin, claims.picking_helper, claims.cerner_pick_helper].some(value => value === true)) {
+              if (![claims.store_admin, claims.store_keeper, claims.picking_helper, claims.cerner_pick_helper].some(value => value === true)) {
                 deniedAccess = true;
                 clearPickingSession();
                 await auth.signOut();

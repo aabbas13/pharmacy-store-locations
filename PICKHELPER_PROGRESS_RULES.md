@@ -8,6 +8,7 @@ match /pickerProgressShares/{shareId} {
     return request.auth != null
       && request.auth.token.get('must_change_password', false) != true
       && (request.auth.token.get('picking_helper', false) == true
+          || request.auth.token.get('store_keeper', false) == true
           || request.auth.token.get('store_admin', false) == true);
   }
 
@@ -58,6 +59,7 @@ match /pickerMasterUpdates/{id} {
     return isStoreAdmin() || (request.auth != null
       && request.auth.token.get('must_change_password', false) != true
       && (request.auth.token.get('picking_helper', false) == true
+          || request.auth.token.get('store_keeper', false) == true
           || request.auth.token.get('cerner_pick_helper', false) == true));
   }
   allow get, list: if isStoreAdmin();

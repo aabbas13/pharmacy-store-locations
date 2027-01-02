@@ -131,7 +131,7 @@ def list_users() -> None:
         claims = user.custom_claims or {}
         access = ", ".join(
             label
-            for claim, label in (("mobile_app", "Store mobile"), ("picking_helper", "Picker HTML"), ("cerner_pick_helper", "Cerner Pick Helper"))
+            for claim, label in (("store_keeper", "Store Keeper"), ("mobile_app", "Store mobile"), ("picking_helper", "Picker HTML"), ("cerner_pick_helper", "Cerner Pick Helper"))
             if claims.get(claim)
         ) or "no app access"
         admin = ", user admin" if claims.get("store_admin") else ""
@@ -191,6 +191,18 @@ def set_store_admin(enabled: bool) -> None:
     print(f"In-app user-management administrator access {state} {user.email}.")
 
 
+def set_store_keeper(enabled: bool) -> None:
+    user = get_user(input("Account email: "))
+    claims = dict(user.custom_claims or {})
+    if claims.get("store_admin") is True:
+        print("Choose a non-administrator account for the Store Keeper role.")
+        return
+    claims["store_keeper"] = enabled
+    auth.set_custom_user_claims(user.uid, claims)
+    auth.revoke_refresh_tokens(user.uid)
+    print(f"Store Keeper role updated for {user.email}; they must sign in again.")
+
+
 def set_user_disabled(disabled: bool) -> None:
     user = get_user(input("Account email: "))
     auth.update_user(user.uid, disabled=disabled)
@@ -229,6 +241,8 @@ def main() -> None:
         "9": ("Delete account", delete_user),
         "10": ("Grant Cerner Pick Helper access", lambda: set_cerner_access(True)),
         "11": ("Remove Cerner Pick Helper access", lambda: set_cerner_access(False)),
+        "12": ("Grant Store Keeper role", lambda: set_store_keeper(True)),
+        "13": ("Remove Store Keeper role", lambda: set_store_keeper(False)),
     }
     while True:
         print("\nStore Apps User Management")

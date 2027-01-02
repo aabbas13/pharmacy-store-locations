@@ -174,7 +174,7 @@ def queue_password_change(result: dict, email: str) -> None:
 
 
 def has_store_mobile_access(claims) -> bool:
-    return claims.get("mobile_app") is True or claims.get("store_admin") is True
+    return any(claims.get(claim) is True for claim in ("mobile_app", "store_keeper", "store_admin"))
 
 
 def restore_browser_auth_session() -> None:
@@ -510,7 +510,7 @@ def render_user_management() -> None:
         )
         app_access_choice = st.selectbox(
             "App access",
-            ["Both apps", "Store mobile app only", "Picker HTML only", "No app access"],
+            ["Store Keeper", "Both apps", "Store mobile app only", "Picker HTML only", "No app access"],
             key="new_storekeeper_app_access",
         )
         create_submitted = st.form_submit_button(
@@ -530,6 +530,7 @@ def render_user_management() -> None:
                     app=app,
                 )
                 claims = dict(user.custom_claims or {})
+                claims["store_keeper"] = app_access_choice == "Store Keeper"
                 claims["mobile_app"] = app_access_choice in ("Both apps", "Store mobile app only")
                 claims["picking_helper"] = app_access_choice in ("Both apps", "Picker HTML only")
                 claims["must_change_password"] = app_access_choice != "No app access"
@@ -556,8 +557,9 @@ def render_user_management() -> None:
                 "Name": user.display_name or "",
                 "Status": "Disabled" if user.disabled else "Active",
                 "Mobile app access": "Yes" if has_store_mobile_access(user.custom_claims or {}) else "No",
-                "Picker HTML access": "Yes" if ((user.custom_claims or {}).get("picking_helper") or (user.custom_claims or {}).get("store_admin")) else "No",
-                "Cerner access": "Yes" if ((user.custom_claims or {}).get("cerner_pick_helper") or (user.custom_claims or {}).get("store_admin")) else "No",
+                "Picker HTML access": "Yes" if any((user.custom_claims or {}).get(claim) is True for claim in ("picking_helper", "store_keeper", "store_admin")) else "No",
+                "Cerner access": "Yes" if any((user.custom_claims or {}).get(claim) is True for claim in ("cerner_pick_helper", "store_keeper", "store_admin")) else "No",
+                "Store Keeper": "Yes" if (user.custom_claims or {}).get("store_keeper") is True else "No",
                 "Administrator": "Yes" if (user.custom_claims or {}).get("store_admin") else "No",
             }
             for user in users
@@ -578,8 +580,19 @@ def render_user_management() -> None:
         key="managed_storekeeper_email",
     )
     selected_user = next(user for user in eligible_users if user.email == selected_email)
-    c_mobile, c_picker, c_cerner, c_status = st.columns(4)
     claims = selected_user.custom_claims or {}
+    is_store_keeper = claims.get("store_keeper") is True
+    role_label = "Remove Store Keeper role" if is_store_keeper else "Grant Store Keeper role"
+    if st.button(role_label, key="manage_store_keeper_role"):
+        try:
+            set_user_app_access(selected_user, "store_keeper", not is_store_keeper, app)
+            st.success(f"Updated the Store Keeper role for {selected_email}. They must sign in again.")
+            st.rerun()
+        except firebase_admin.exceptions.FirebaseError as exc:
+            st.error(f"Could not update the Store Keeper role: {exc}")
+    if is_store_keeper:
+        st.caption("Store Keeper grants access to all staff tools. Individual permissions apply when the role is removed.")
+    c_mobile, c_picker, c_cerner, c_status = st.columns(4)
     has_mobile_access = bool(claims.get("mobile_app"))
     has_picker_access = bool(claims.get("picking_helper"))
     mobile_label = "Remove Store access" if has_mobile_access else "Grant Store access"
